@@ -45,6 +45,22 @@ export function createTransformationManifest(input: TransformationManifestInput)
   }
 }
 
+/**
+ * Recursively sort all keys in an object so that nested fields are preserved
+ * during JSON serialization.
+ */
+function sortKeysRecursive(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysRecursive)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      out[k] = sortKeysRecursive((value as Record<string, unknown>)[k])
+    }
+    return out
+  }
+  return value
+}
+
 export function serializeTransformationManifest(manifest: TransformationManifest): string {
-  return JSON.stringify(manifest, Object.keys(manifest).sort())
+  return JSON.stringify(sortKeysRecursive(manifest))
 }

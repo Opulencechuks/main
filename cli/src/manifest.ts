@@ -122,10 +122,12 @@ function sortKeys(value: unknown): any {
  * Serialise a proof manifest to a deterministic JSON string.
  *
  * Keys are sorted alphabetically so the output is stable across runs and
- * engines, which is critical for downstream hash verification.
+ * engines, which is critical for downstream hash verification.  Nested objects
+ * (such as selectiveDisclosure) are also recursively sorted so their fields
+ * are not dropped.
  */
 export function serializeManifest(manifest: ProofManifest): string {
-  return JSON.stringify(manifest, Object.keys(manifest).sort())
+  return JSON.stringify(sortKeys(manifest))
 }
 
 export const MAX_MANIFEST_BYTES = 1024 * 1024

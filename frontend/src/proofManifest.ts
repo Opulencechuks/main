@@ -92,13 +92,31 @@ export function createProofManifest(input: ProofManifestInput): ProofManifest {
 }
 
 /**
+ * Recursively sort all keys in an object so that nested fields (e.g.
+ * selectiveDisclosure) are also preserved during JSON serialization.
+ */
+function sortKeysRecursive(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeysRecursive)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+      out[k] = sortKeysRecursive((value as Record<string, unknown>)[k])
+    }
+    return out
+  }
+  return value
+}
+
+/**
  * Serialise a proof manifest to a deterministic JSON string.
  *
  * Keys are sorted alphabetically so the output is stable across runs and
- * engines, which is critical for downstream hash verification.
+ * engines, which is critical for downstream hash verification.  Nested objects
+ * (such as selectiveDisclosure) are also recursively sorted so their fields
+ * are not dropped.
  */
 export function serializeManifest(manifest: ProofManifest): string {
-  return JSON.stringify(manifest, Object.keys(manifest).sort())
+  return JSON.stringify(sortKeysRecursive(manifest))
 }
 
 /**
