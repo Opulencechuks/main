@@ -688,6 +688,68 @@ def find_proof_events_by_video(
     return rows, next_cursor
 
 
+def find_proof_events_by_video_and_proof_id(
+    video_hash: str,
+    proof_id: str,
+    limit: int = PROOF_EVENTS_DEFAULT_LIMIT,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Return events matching *both* ``video_hash`` and ``proof_id``.
+
+    Returns a ``(rows, truncated)`` pair.  ``truncated`` is ``True`` when
+    ``limit`` rows were returned and there may be additional matching rows
+    beyond the page; callers should surface this to clients rather than
+    silently dropping history.
+
+    ``proof_id`` is matched case-insensitively (callers pass it lowercased),
+    matching the batch endpoint's existing behaviour. Without ``DATABASE_URL``
+    there is no event store, mirroring :func:`find_proof_events_by_video`.
+    """
+    if not database_url():
+        return [], False
+
+    page_size = clamp_proof_events_limit(limit)
+    fetch_size = page_size + 1
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                select
+                    id,
+                    event_type,
+                    file_name,
+                    video_hash,
+                    metadata_hash,
+                    proof_id,
+                    tier,
+                    embedded_hash,
+                    tx_hash,
+                    tx_status,
+                    source_address,
+                    contract_id,
+                    retention_class,
+                    expires_at,
+                    legal_hold,
+                    metadata,
+                    time_attestation,
+                    claimed_capture_time,
+                    created_at
+                from proof_events
+                where video_hash = %s
+                  and lower(proof_id) = %s
+                order by id desc
+                limit %s;
+                """,
+                (video_hash, proof_id, fetch_size),
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+
+    truncated = len(rows) > page_size
+    if truncated:
+        rows = rows[:page_size]
+    return rows, truncated
+
+
 def find_proof_events_by_proof_id(proof_id: str) -> list[dict[str, Any]]:
     if not database_url():
         rows = [

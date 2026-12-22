@@ -395,12 +395,23 @@ The verification portal (`VerifyView.tsx`) includes a keyboard-accessible detail
 5. **Visible Focus Appearance:** Interactive buttons and disclosure headers have custom `:focus-visible` styling (`outline: 2px solid #4a9eff; outline-offset: 2px`).
 6. **Privacy Boundaries:** Hashes are formatted with `shortHash` or canonical hex prefixes without rendering raw proof witnesses, credentials, or private media fixtures.
 
+## Verification Result Tabs Accessibility
+
+The verification result perspectives component (`VerificationResultTabs.tsx`) implements the WAI-ARIA `tablist` / `tab` / `tabpanel` pattern:
+
+1. **Direct ARIA Ownership:** Every `<button role="tab">` is rendered as a direct child of `<div role="tablist" aria-label="Verification result perspectives">` with no intermediate non-presentational wrapper elements, satisfying `aria-required-children`.
+2. **Roving Tabindex & Keyboard Navigation:** Only the active tab carries `tabIndex={0}` and `aria-selected="true"`; inactive tabs carry `tabIndex={-1}` and `aria-selected="false"`. `ArrowRight` / `ArrowDown` advance (wrapping at the end), `ArrowLeft` / `ArrowUp` move backward (wrapping at the start), and `Home` / `End` jump to the first and last tabs while moving focus.
+3. **Panel Association:** The active `<div role="tabpanel" tabIndex={0}>` is linked to its controlling tab via matching `id` / `aria-controls` and `aria-labelledby` attributes.
+4. **Automated Verification:** `VerificationResultTabs.test.tsx` verifies direct-child ownership, arrow/`Home`/`End` keyboard navigation, statement-identity state reset, and `axe-core` WCAG 2.2 AA compliance (including a negative regression check that invalid child roles inside a `tablist` fail `aria-required-children`).
+
 ---
 
 ## Files Changed
 
 | File | Change |
 |------|--------|
+| `src/components/VerificationResultTabs.tsx` | Updated: rendered `role="tab"` buttons as direct children of `role="tablist"` to satisfy the ARIA tablist ownership model |
+| `src/components/VerificationResultTabs.test.tsx` | New: component tests for direct-child tablist ownership, arrow/`Home`/`End` roving-focus navigation, identity reset, and `axe-core` compliance |
 | `src/components/VerificationDetailExplorer.tsx` | New: keyboard-accessible verification detail explorer with expandable disclosure regions |
 | `src/components/VerificationDetailExplorer.test.tsx` | New: unit and keyboard navigation tests for headings, ARIA disclosure states, and focus order |
 | `src/views/VerifyView.tsx` | Updated: integrated `VerificationDetailExplorer` with reactive status, chain records, and boundary checks |

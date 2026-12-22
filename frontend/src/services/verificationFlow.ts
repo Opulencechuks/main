@@ -561,6 +561,14 @@ export function buildVerificationDimensions(
       code: 'OFFLINE_NOT_CHECKED',
       summary: 'On-chain registry was not queried in offline mode.',
     }
+  } else if (errorCode === 'SHARE_LINK_MISMATCH') {
+    chainRegistration = {
+      key: 'chainRegistration',
+      label: 'Chain Registration',
+      state: 'failed',
+      code: 'SHARE_LINK_MISMATCH',
+      summary: 'Shared verification link identifiers do not match this deployment or the loaded record.',
+    }
   } else if (onChain) {
     if (onChain.status === 2 || errorCode === 'REVOKED_EVIDENCE') {
       chainRegistration = {
@@ -1077,6 +1085,14 @@ export function buildVerificationDetails({
       description:
         'Metadata mismatch: the embedded metadata hash does not match the on-chain envelope bound to this proof. Treat this artifact as tampered with.',
     })
+  } else if (errorCode === 'SHARE_LINK_MISMATCH') {
+    trustReasons.push({
+      id: 'primary-decision',
+      title: 'Shared Verification Link Mismatch',
+      status: 'failed',
+      description:
+        'Shared verification link identifiers disagree with the configured deployment or loaded verification record.',
+    })
   } else if (hasHarpocratesMetadata && events.length > 0 && onChain) {
     trustReasons.push({
       id: 'primary-decision',
@@ -1579,6 +1595,9 @@ export function evaluateVerificationObservations(input: {
   // Source disagreements (contradictory observations)
   if (errorCode === 'METADATA_ENVELOPE_MISMATCH') {
     disagreementReasons.push('Embedded metadata digest contradicts the on-chain envelope.')
+  }
+  if (errorCode === 'SHARE_LINK_MISMATCH') {
+    disagreementReasons.push('Shared verification link identifiers disagree with the configured deployment or loaded record.')
   }
 
   if (chainProof && events.length > 0) {

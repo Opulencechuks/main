@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
 import { writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -8,6 +9,7 @@ import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { StrKey } from '@stellar/stellar-sdk'
 import { asHex32 } from './hashing.js'
+import { isHashOutputFormat, resolveHashOutput } from './cli-helpers.js'
 import { createProofManifest, parseManifest, serializeManifest, MAX_MANIFEST_BYTES } from './manifest.js'
 import { validateMetadata, fileHash, canonicalMetadataHash, type HarpocratesMetadata } from './metadata.js'
 import {
@@ -52,6 +54,7 @@ import {
 
 export { pathsResolveToSameFile }
 import { runCheckCompat } from './compat.js'
+import { writeFileAtomic } from './path-guard.js'
 
 function getCliVersion(): string {
   const require = createRequire(import.meta.url)
@@ -188,35 +191,40 @@ export async function main(args: string[] = process.argv.slice(2)): Promise<void
   const { command, flags } = parsed
   const debugLog = makeDebugLog(flags.debug === 'true' || process.env.HARPOCRATES_DEBUG === '1')
 
-  switch (command) {
-    case 'verify':
-      return await handleVerify(flags, debugLog)
-    case 'status':
-      return await handleStatus(flags, debugLog)
-    case 'check-compat':
-      return await handleCheckCompat(flags, debugLog)
-    case 'manifest':
-      return await handleManifest(flags, debugLog)
-    case 'hash':
-      return await handleHash(flags)
-    case 'verify-receipt':
-      return await handleVerifyReceipt(flags, debugLog)
-    case 'compare-receipt':
-      return await handleCompareReceipt(flags, debugLog)
-    case 'c2pa':
-      return await handleC2pa(flags, debugLog)
-    case 'verify-lineage':
-      return await handleVerifyLineage(flags, debugLog)
-    case 'verify-bundle':
-      return await handleVerifyBundle(flags, debugLog)
-    case 'version':
-      return printVersion()
-    case 'compare-trust-policy':
-      return await handleCompareTrustPolicy(flags, debugLog)
-    case 'help':
-      return printHelp()
-    default:
-      return printUnknownCommand(command)
+  try {
+    switch (command) {
+      case 'verify':
+        return await handleVerify(flags, debugLog)
+      case 'status':
+        return await handleStatus(flags, debugLog)
+      case 'check-compat':
+        return await handleCheckCompat(flags, debugLog)
+      case 'manifest':
+        return await handleManifest(flags, debugLog)
+      case 'hash':
+        return await handleHash(flags)
+      case 'verify-receipt':
+        return await handleVerifyReceipt(flags, debugLog)
+      case 'compare-receipt':
+        return await handleCompareReceipt(flags, debugLog)
+      case 'c2pa':
+        return await handleC2pa(flags, debugLog)
+      case 'verify-lineage':
+        return await handleVerifyLineage(flags, debugLog)
+      case 'verify-bundle':
+        return await handleVerifyBundle(flags, debugLog)
+      case 'compare-trust-policy':
+        return await handleCompareTrustPolicy(flags, debugLog)
+      case 'version':
+        return printVersion()
+      case 'help':
+        return printHelp()
+      default:
+        return printUnknownCommand(command)
+    }
+  } catch (err) {
+    if (err instanceof CliUsageError) exit(2, err.message)
+    throw err
   }
 }
 
@@ -367,7 +375,7 @@ async function handleManifest(flags: Record<string, string>, debugLog: (event: R
   const serialized = serializeManifest(manifest)
 
   if (outputPath) {
-    await writeFile(outputPath, serialized, 'utf-8')
+    await writeFileAtomic(outputPath, serialized, 'utf-8')
     printText(`Manifest written to ${outputPath}`)
   } else {
     if (outputFormat === 'text') {
@@ -386,7 +394,7 @@ async function handleHash(flags: Record<string, string>): Promise<void> {
     exit(2, '--file is required for hashing')
   }
 
-  if (outputFormat !== 'text' && outputFormat !== 'json') {
+  if (!isHashOutputFormat(outputFormat)) {
     exit(2, 'invalid --output value: expected "text" or "json"')
   }
 
@@ -407,15 +415,7 @@ async function handleHash(flags: Record<string, string>): Promise<void> {
       bytes = (await stat(filePath)).size
     }
 
-    if (outputFormat === 'json') {
-      printJson({
-        algorithm: 'sha256',
-        digest: hash,
-        bytes,
-      })
-    } else {
-      printText(hash)
-    }
+    printText(resolveHashOutput('sha256', bytes, hash, outputFormat))
   } catch {
     exit(8, 'hashing failed')
   }
@@ -609,7 +609,7 @@ async function handleC2pa(flags: Record<string, string>, debugLog: (event: Recor
   const serialized = serializeC2paExport(exported)
 
   if (outputPath) {
-    await writeFile(outputPath, serialized, 'utf-8')
+    await writeFileAtomic(outputPath, serialized, 'utf-8')
     printText(`C2PA assertions written to ${outputPath}`)
   } else {
     printText(serialized)

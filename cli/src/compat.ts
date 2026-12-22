@@ -1,5 +1,6 @@
 import { StrKey } from '@stellar/stellar-sdk'
 import { parseManifest, type ProofManifest } from './manifest.js'
+import { CliUsageError } from './args.js'
 import { DEFAULT_NETWORK_PASSPHRASE, resolveNetwork } from './network.js'
 import { redactSensitive } from './logging.js'
 import { resolveContractId } from './stellar-lookup.js'
@@ -50,7 +51,13 @@ export function checkCompatibility(
   config: CompatConfig,
 ): CompatReport {
   const selectedNetwork = resolveNetwork(config.network)
-  const bundleNetwork = resolveNetwork(manifest.network)
+  let bundleNetwork: string
+  try {
+    bundleNetwork = resolveNetwork(manifest.network)
+  } catch {
+    // Manifest data is not a CLI flag; keep comparing it verbatim when it is not a known alias or passphrase.
+    bundleNetwork = manifest.network
+  }
 
   const networkMatch = bundleNetwork === selectedNetwork
   const contractMatch = manifest.contractId === config.contractId
@@ -121,7 +128,16 @@ export async function runCheckCompat(
 ): Promise<number> {
   const manifestPath = flags.manifest || flags.m
   const contractId = resolveContractId(flags['contract-id'] || flags.contractId)
-  const network = resolveNetwork(flags.network || DEFAULT_NETWORK_PASSPHRASE)
+  let network: string
+  try {
+    network = resolveNetwork(flags.network || DEFAULT_NETWORK_PASSPHRASE)
+  } catch (err) {
+    if (err instanceof CliUsageError) {
+      io.writeStderr(`harpocrates: ${err.message}\n`)
+      return 2
+    }
+    throw err
+  }
   const outputFormat = flags.output || flags.o || 'text'
 
   if (!manifestPath) {

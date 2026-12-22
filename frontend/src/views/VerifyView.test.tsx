@@ -962,4 +962,25 @@ describe('VerifyView – verification export preview', () => {
     expect(previewRegion).toHaveTextContent(/on-chain soroban registry status was not checked \(offline mode\)/i)
     expect(previewRegion).toHaveTextContent(/backend neondb event feed was not queried \(offline mode\)/i)
   })
+
+  it('renders a distinct mismatch alert instead of a success banner on SHARE_LINK_MISMATCH', () => {
+    renderView({
+      status: 'error',
+      errorCode: 'SHARE_LINK_MISMATCH',
+      verifyHash: 'a'.repeat(64),
+      verifyResult:
+        "Shared verification link mismatch: the link's network and contract ID do not match this deployment. Do not treat this artifact as confirmed.",
+    })
+
+    const mismatchBanner = screen
+      .getAllByRole('alert')
+      .find((el) => el.getAttribute('data-mismatch') === 'true')
+    expect(mismatchBanner).toBeDefined()
+    expect(mismatchBanner).toHaveClass('verify-error', 'verify-mismatch')
+    expect(mismatchBanner).toHaveTextContent(/shared verification link mismatch/i)
+    expect(mismatchBanner).toHaveTextContent(/Code: SHARE_LINK_MISMATCH/i)
+    expect(
+      screen.getByRole('button', { name: /copy shareable verification link/i }),
+    ).toBeDisabled()
+  })
 })

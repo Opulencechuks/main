@@ -3,6 +3,7 @@ import { CircuitInputError } from './circuitInputSchema'
 import {
   REDACTED_ANCESTRY_ARTIFACT_VERSION,
   generateRedactedAncestryProof,
+  getRedactedAncestryArtifactAvailability,
   verifyRedactedAncestryProof,
   type RedactedAncestryWitness,
 } from './redactedAncestry'
@@ -23,6 +24,14 @@ vi.mock('@noir-lang/noir_js', () => ({
 
 const HELPER_PATH = '/noir/redacted_ancestry_helper.json'
 const MAIN_PATH = '/noir/redacted_ancestry.json'
+
+const publishedManifest = {
+  artifacts: [
+    { path: 'frontend/public/noir/redacted_ancestry.json' },
+    { path: 'frontend/public/noir/redacted_ancestry_helper.json' },
+  ],
+  skipped: [] as string[],
+}
 
 const witness: RedactedAncestryWitness = {
   parent_hash_hi: '1',
@@ -57,10 +66,10 @@ describe('redacted ancestry circuit load retries', () => {
   it('clears a rejected helper load so the next proof request retries it', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(failedResponse())
 
-    await expect(generateRedactedAncestryProof(witness)).rejects.toThrowError(
+    await expect(generateRedactedAncestryProof(witness, publishedManifest)).rejects.toThrowError(
       new CircuitInputError('circuit_load_failed'),
     )
-    await expect(generateRedactedAncestryProof(witness)).rejects.toThrowError(
+    await expect(generateRedactedAncestryProof(witness, publishedManifest)).rejects.toThrowError(
       new CircuitInputError('circuit_load_failed'),
     )
 
@@ -77,10 +86,10 @@ describe('redacted ancestry circuit load retries', () => {
       return failedResponse()
     })
 
-    await expect(generateRedactedAncestryProof(witness)).rejects.toThrowError(
+    await expect(generateRedactedAncestryProof(witness, publishedManifest)).rejects.toThrowError(
       new CircuitInputError('circuit_load_failed'),
     )
-    await expect(generateRedactedAncestryProof(witness)).rejects.toThrowError(
+    await expect(generateRedactedAncestryProof(witness, publishedManifest)).rejects.toThrowError(
       new CircuitInputError('circuit_load_failed'),
     )
 
@@ -96,12 +105,47 @@ describe('redacted ancestry circuit load retries', () => {
       .mockResolvedValueOnce(failedResponse())
       .mockResolvedValue(okResponse())
 
-    await expect(verifyRedactedAncestryProof(validProof)).rejects.toThrowError(
+    await expect(verifyRedactedAncestryProof(validProof, publishedManifest)).rejects.toThrowError(
       new CircuitInputError('circuit_load_failed'),
     )
-    await expect(verifyRedactedAncestryProof(validProof)).resolves.toBe(true)
-    await expect(verifyRedactedAncestryProof(validProof)).resolves.toBe(true)
+    await expect(verifyRedactedAncestryProof(validProof, publishedManifest)).resolves.toBe(true)
+    await expect(verifyRedactedAncestryProof(validProof, publishedManifest)).resolves.toBe(true)
 
     expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('reports unsupported and makes no network request when artifacts are skipped', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    // Default manifest lists both redacted ancestry artifacts as skipped.
+    expect(getRedactedAncestryArtifactAvailability()).toEqual({
+      available: false,
+      status: 'unsupported',
+      unavailableArtifacts: [
+        'frontend/public/noir/redacted_ancestry.json',
+        'frontend/public/noir/redacted_ancestry_helper.json',
+      ],
+    })
+    await expect(generateRedactedAncestryProof(witness)).rejects.toThrowError(
+      new CircuitInputError('artifact_unavailable'),
+    )
+    await expect(verifyRedactedAncestryProof(validProof)).rejects.toThrowError(
+      new CircuitInputError('artifact_unavailable'),
+    )
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it('reports available only when both artifacts are published and not skipped', () => {
+    expect(getRedactedAncestryArtifactAvailability(publishedManifest)).toEqual({
+      available: true,
+      status: 'available',
+      unavailableArtifacts: [],
+    })
+    expect(
+      getRedactedAncestryArtifactAvailability({
+        artifacts: publishedManifest.artifacts,
+        skipped: ['frontend/public/noir/redacted_ancestry_helper.json'],
+      }).status,
+    ).toBe('unsupported')
+    expect(getRedactedAncestryArtifactAvailability({ artifacts: [], skipped: [] }).available).toBe(false)
   })
 })

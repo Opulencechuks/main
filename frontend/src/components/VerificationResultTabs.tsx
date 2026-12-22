@@ -69,46 +69,52 @@ export function VerificationResultTabs({
       <div
         role="tablist"
         aria-label="Verification result perspectives"
-        style={{ marginTop: 8, marginBottom: 10 }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          gap: 6,
+          marginTop: 8,
+          marginBottom: 10,
+        }}
       >
         {TAB_ORDER.map((tab) => {
           const isSelected = activeTab === tab.id
           return (
-            <div key={tab.id} style={{ marginBottom: 6 }}>
-              <button
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el
-                }}
-                id={`verify-result-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                className={`hero-secondary ${isSelected ? 'active' : ''}`}
-                aria-selected={isSelected}
-                aria-controls={`verify-result-panel-${tab.id}`}
-                tabIndex={isSelected ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(event) => {
-                  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-                    event.preventDefault()
-                    moveTabByOffset(1)
-                  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
-                    event.preventDefault()
-                    moveTabByOffset(-1)
-                  } else if (event.key === 'Home') {
-                    event.preventDefault()
-                    setActiveTab(TAB_ORDER[0].id)
-                    tabRefs.current[TAB_ORDER[0].id]?.focus()
-                  } else if (event.key === 'End') {
-                    event.preventDefault()
-                    const last = TAB_ORDER[TAB_ORDER.length - 1].id
-                    setActiveTab(last)
-                    tabRefs.current[last]?.focus()
-                  }
-                }}
-              >
-                {tab.label}
-              </button>
-            </div>
+            <button
+              key={tab.id}
+              ref={(el) => {
+                tabRefs.current[tab.id] = el
+              }}
+              id={`verify-result-tab-${tab.id}`}
+              type="button"
+              role="tab"
+              className={`hero-secondary ${isSelected ? 'active' : ''}`}
+              aria-selected={isSelected}
+              aria-controls={`verify-result-panel-${tab.id}`}
+              tabIndex={isSelected ? 0 : -1}
+              onClick={() => setActiveTab(tab.id)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                  event.preventDefault()
+                  moveTabByOffset(1)
+                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  moveTabByOffset(-1)
+                } else if (event.key === 'Home') {
+                  event.preventDefault()
+                  setActiveTab(TAB_ORDER[0].id)
+                  tabRefs.current[TAB_ORDER[0].id]?.focus()
+                } else if (event.key === 'End') {
+                  event.preventDefault()
+                  const last = TAB_ORDER[TAB_ORDER.length - 1].id
+                  setActiveTab(last)
+                  tabRefs.current[last]?.focus()
+                }
+              }}
+            >
+              {tab.label}
+            </button>
           )
         })}
       </div>

@@ -189,6 +189,26 @@ describe('serializeManifest', () => {
     expect(parsed.scopeName).toBe('my-verifier')
   })
 
+  it('keeps every nested selectiveDisclosure field, with sorted keys (#1754)', () => {
+    const selectiveDisclosure = {
+      schemaHash: 'e'.repeat(64),
+      publicInputs: 'ab'.repeat(16),
+      predicateCommitment: 'f'.repeat(64),
+      circuitVersion: 1,
+    }
+    const manifest = createProofManifest({ ...VALID_INPUT, selectiveDisclosure })
+    const json = serializeManifest(manifest)
+    const parsed = JSON.parse(json) as { selectiveDisclosure: Record<string, unknown> }
+
+    expect(parsed.selectiveDisclosure).toEqual(selectiveDisclosure)
+    expect(Object.keys(parsed.selectiveDisclosure)).toEqual([
+      'circuitVersion',
+      'predicateCommitment',
+      'publicInputs',
+      'schemaHash',
+    ])
+  })
+
   it('omits scopeName when not provided', () => {
     const manifest = createProofManifest(VALID_INPUT)
     const json = serializeManifest(manifest)

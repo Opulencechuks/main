@@ -665,7 +665,7 @@ returned in chronological order.
 | Function | Authorization | Effect |
 |----------|---------------|--------|
 | `verify_proof` | Admin | Records a verification event in history. |
-| `expire_proof` | Admin | Sets `status = STATUS_EXPIRED` and records history. Rejects if already expired. |
+| `expire_proof` | Admin | Sets `status = STATUS_EXPIRED`, records history, and emits `ProofExpired` with topics `[proof, expire, proof_id]` and payload `{reason_code, admin}`. Rejects revoked proofs with `ProofAlreadyRevoked` (#119) and explicitly expired proofs with `AlreadyExpired` (#17). Existing history events remain available to indexers. |
 | `correct_proof` | Admin | Updates `metadata_hash` and records history. Rejects if metadata is unchanged. |
 
 All registration functions and `revoke_proof` automatically record history.

@@ -206,8 +206,9 @@ export function VerifyView({ wallet, networkMismatch, verification, provenanceRe
     null
 
   const isError = status === 'error'
+  const isShareLinkMismatch = isError && errorCode === 'SHARE_LINK_MISMATCH'
   const isCancelled = status === 'cancelled'
-  const showRetry = isError && !manifestError && !!errorCode && errorCode !== 'CANCELLED' && errorCode !== 'REVOKED_EVIDENCE' && errorCode !== 'EXPIRED_EVIDENCE'
+  const showRetry = isError && !manifestError && !!errorCode && errorCode !== 'CANCELLED' && errorCode !== 'REVOKED_EVIDENCE' && errorCode !== 'EXPIRED_EVIDENCE' && errorCode !== 'SHARE_LINK_MISMATCH'
   // Revoked/expired are terminal trust decisions, retry still allowed but we keep it available via retry button
   const effectiveRetry = isError || isCancelled
   const canPreviewExport =
@@ -650,8 +651,9 @@ export function VerifyView({ wallet, networkMismatch, verification, provenanceRe
         </div>
 
         <div
-          className={`verify-result large ${isError || manifestError ? 'verify-error' : ''} ${isCancelled ? 'verify-cancelled' : ''} ${isStaleSuccess ? 'verify-stale' : ''}`}
+          className={`verify-result large ${isError || manifestError ? 'verify-error' : ''} ${isShareLinkMismatch ? 'verify-mismatch' : ''} ${isCancelled ? 'verify-cancelled' : ''} ${isStaleSuccess ? 'verify-stale' : ''}`}
           data-stale-result={isStaleSuccess ? 'true' : undefined}
+          data-mismatch={isShareLinkMismatch ? 'true' : undefined}
           role={isError ? 'alert' : 'status'}
           aria-live={isError ? 'assertive' : 'polite'}
           aria-atomic="true"

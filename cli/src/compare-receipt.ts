@@ -89,7 +89,12 @@ function normalizeNetworkValue(value: unknown): string | null {
   if (value === null || value === undefined) return null
   const str = String(value).trim()
   if (str.length === 0) return null
-  return resolveNetwork(str)
+  try {
+    return resolveNetwork(str)
+  } catch {
+    // Receipt data is not a CLI flag; keep comparing unknown network strings verbatim.
+    return str
+  }
 }
 
 function isRecord(val: unknown): val is Record<string, unknown> {

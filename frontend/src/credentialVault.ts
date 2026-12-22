@@ -211,7 +211,7 @@ function assertHexField(value: unknown, fieldName: string, expectedBytes?: numbe
   return value
 }
 
-function assertCiphertext(value: unknown): string {
+function assertCiphertextSize(value: unknown): void {
   if (typeof value === 'string' && value.length > MAX_CIPHERTEXT_HEX_LENGTH) {
     const actualCiphertextBytes = Math.ceil(value.length / 2)
     throw new VaultEnvelopeSizeError(
@@ -220,6 +220,10 @@ function assertCiphertext(value: unknown): string {
       MAX_VAULT_CIPHERTEXT_BYTES
     )
   }
+}
+
+function assertCiphertext(value: unknown): string {
+  assertCiphertextSize(value)
   const ct = assertHexField(value, 'ct')
   if (ct.length < MIN_CIPHERTEXT_HEX_LENGTH) {
     throw new Error('Vault corrupted: invalid ciphertext encoding')
@@ -255,6 +259,9 @@ function assertV1ParameterOverrides(record: Record<string, unknown>): void {
  * Fails closed on unsupported envelope versions, invalid required parameters,
  * incompatible KDF/cipher parameters, or oversized ciphertext (checked before
  * any hex decoding or key derivation).
+ *
+ * Checks run in a fixed fail-closed order: version, parameter overrides,
+ * ciphertext size, then salt/iv/ct encoding.
  */
 export function validateVaultEnvelope(candidate: unknown): VaultEnvelope {
   if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
@@ -285,6 +292,9 @@ export function validateVaultEnvelope(candidate: unknown): VaultEnvelope {
     }
   }
 
+  // Fail closed on ciphertext size before decoding salt/iv hex, so an
+  // oversized envelope is rejected before any further field processing.
+  assertCiphertextSize(record.ct)
   const salt = assertHexField(record.salt, 'salt', SALT_BYTES)
   const iv = assertHexField(record.iv, 'iv', AES_IV_BYTES)
   const ct = assertCiphertext(record.ct)

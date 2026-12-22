@@ -24,13 +24,6 @@
       "reason": "Pre-existing duplicate tracked in #1785; the later definition silently wins."
     },
     {
-      "path": "frontend/src/credentialVault.ts",
-      "language": "typescript",
-      "name": "validateVaultEnvelope",
-      "count": 2,
-      "reason": "Pre-existing duplicate tracked in #1785; the later definition silently wins."
-    },
-    {
       "path": "frontend/src/harpocratesRegistry.ts",
       "language": "typescript",
       "name": "getVerifierState",

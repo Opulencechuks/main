@@ -453,17 +453,41 @@ class BlobStore:
     def collect_unreferenced(self, referenced_names: set[str]) -> list[Path]:
         """Return paths of blobs not in *referenced_names* (for GC).
 
-        Only files directly inside the storage root are considered; the
-        caller decides whether to delete them.
+        Walks the storage root and any nested sub-directories permitted by
+        :meth:`write`, comparing each file's normalized POSIX relative path
+        against *referenced_names*. Symlinks (both files and directories) are
+        never followed, ensuring collection cannot traverse or report paths
+        outside the storage root. The caller decides whether to delete the
+        returned paths.
         """
         storage_root = self._config.storage_path.resolve()
         if not storage_root.is_dir():
             return []
 
+        normalized_refs = {
+            Path(name.replace("\\", "/")).as_posix()
+            for name in referenced_names
+            if name
+        }
+
         unreferenced: list[Path] = []
-        for entry in storage_root.iterdir():
-            if entry.is_file() and entry.name not in referenced_names:
-                unreferenced.append(entry)
+        for current_root, dirnames, filenames in os.walk(storage_root, followlinks=False):
+            current_dir = Path(current_root)
+            # Never descend into symlinked subdirectories.
+            dirnames[:] = sorted(
+                d for d in dirnames if not (current_dir / d).is_symlink()
+            )
+            for filename in sorted(filenames):
+                entry = current_dir / filename
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                resolved = entry.resolve()
+                try:
+                    rel_posix = resolved.relative_to(storage_root).as_posix()
+                except ValueError:
+                    continue
+                if rel_posix not in normalized_refs:
+                    unreferenced.append(resolved)
         return unreferenced
 
     # ------------------------------------------------------------------

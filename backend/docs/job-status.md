@@ -33,6 +33,28 @@ Phases reported today:
 - `silent_witness`: `generating_proof` (the proof runs as one external command, so
   only the phase name is reported).
 
+### Embed progress from the isolated stego pool
+
+`embed` jobs run in the same resource-limited process pool as synchronous
+embeds (`STEGO_MEMORY_LIMIT_BYTES`, `STEGO_CPU_LIMIT_SECONDS`,
+`STEGO_POOL_MAX_WORKERS`). The pool child relays `(frames_done, frames_total)`
+after each frame through a bounded queue (`STEGO_PROGRESS_QUEUE_SIZE`, default
+64), and the worker process drains it and reports progress with the job's claim
+generation:
+
+- The child never blocks on the queue: when it is full the update is dropped,
+  and a later frame supersedes it. The last frame count is returned with the
+  result, so the final `percent` is still reported.
+- Progress is delivered in order and only when `frames_done` grows, and all of
+  it is delivered before `embed_metadata` returns.
+- A pool child killed by its limits (`BrokenProcessPool`) or a `MemoryError`
+  raises `StegoLimitExceededError`, the same error as synchronous embeds; the
+  broken pool is replaced on the next call. Pool children reset `SIGTERM` to
+  the default, so the worker's own shutdown handler cannot keep a broken pool
+  from being torn down.
+- An exception from the progress callback is raised once the child has
+  finished writing.
+
 Processors call `db.report_job_progress(job_id, phase, percent, stage_revision=...)`
 as often as they like; the value is stored at most once per second per job
 (`JOB_PROGRESS_MIN_INTERVAL_SECONDS`), and only while the job is `running`.
@@ -163,3 +185,23 @@ writing for a while. Until it returns, the job is marked as having an active
 writer and `sweep_job_files` keeps its files even past
 `HARPOCRATES_JOB_FILE_TTL_SECONDS`. When the process returns, the worker
 removes the partial output; the input follows the normal retention sweep.
+
+## Response headers on `GET /api/jobs/<id>/download`
+
+A completed `embed` job's download response includes the same evidence headers
+as the synchronous `/api/stego/embed` endpoint:
+
+| Header | Format | Description |
+| --- | --- | --- |
+| `X-Harpocrates-Source-Hash` | 64-char hex SHA-256 | Hash of the unmodified source file. |
+| `X-Harpocrates-Embedded-Hash` | 64-char hex SHA-256 | Hash of the output file with metadata embedded. |
+| `X-Harpocrates-Metadata-Hash` | 64-char hex SHA-256 | Canonical hash of the metadata envelope. |
+| `X-Harpocrates-Db-Event` | decimal integer string, e.g. `"42"` | Numeric id of the `proof_events` row recorded for this embed. Absent when no database is configured or the event carries no id. |
+
+### `X-Harpocrates-Db-Event` format
+
+The header value is always a plain decimal integer string (`"42"`, `"1001"`, …).
+It is never a Python dict repr. Cross-origin browser clients listed in
+`CORS_EXPOSE_HEADERS` can read it directly with `parseInt` or string comparison.
+The value matches the `id` returned by `db.insert_proof_event` and is identical
+across the synchronous embed response and the async job download response.

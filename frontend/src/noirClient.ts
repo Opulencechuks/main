@@ -55,10 +55,7 @@ type LoadedCircuit = {
   rawBytes: number
 }
 
-let helperCircuitPromise: Promise<LoadedCircuit> | null = null
-let mainCircuitPromise: Promise<LoadedCircuit> | null = null
-let aggregatorCircuitPromise: Promise<LoadedCircuit> | null = null
-let aggregatorHelperCircuitPromise: Promise<LoadedCircuit> | null = null
+const circuitPromises = new Map<string, Promise<LoadedCircuit>>()
 
 /**
  * Generate a Silent Witness Noir/UltraHonk proof.
@@ -250,74 +247,39 @@ export async function generateAggregatedProof({
   }
 }
 
-async function loadHelperCircuit() {
-  helperCircuitPromise ??= loadCircuit('/noir/silent_witness_helper.json')
-  return helperCircuitPromise
-}
-
-async function loadMainCircuit() {
-  mainCircuitPromise ??= loadCircuit('/noir/silent_witness.json')
-  return mainCircuitPromise
-}
-
-async function loadAggregatorCircuit() {
-  aggregatorCircuitPromise ??= loadCircuit('/noir/silent_witness_aggregator.json')
-  return aggregatorCircuitPromise
-}
-
-async function loadAggregatorHelperCircuit() {
-  aggregatorHelperCircuitPromise ??= loadCircuit('/noir/silent_witness_aggregator_helper.json')
-  return aggregatorHelperCircuitPromise
-}
-
-async function loadCircuit(path: string) {
-  // Load the artifact manifest (once per page load)
-  const manifest = await (async () => {
-    const resp = await fetch('/zk/browser.artifacts.manifest.json', { cache: 'no-store' })
-    if (!resp.ok) throw new CircuitInputError('circuit_load_failed')
-    return resp.json() as Promise<any>
-  })()
-
-  // Find the manifest entry for this artifact path
-  const entry = manifest.artifacts?.find((a: any) => a.path.replace('frontend/', '/') === path)
-  const expectedSha = entry?.normalized_sha256 ?? entry?.raw_sha256
-
-  // Helper to compute SHA-256 of a Uint8Array
-  async function computeSha256(buf: Uint8Array<ArrayBuffer>): Promise<string> {
-    const hash = await crypto.subtle.digest('SHA-256', buf)
-    return Array.from(new Uint8Array(hash)).map(b => b.toString(16).padStart(2, '0')).join('')
-  }
-
-  // Attempt to serve from Cache Storage if available
-  if (typeof caches !== 'undefined') {
-    const cache = await caches.open('artifact-cache')
-    const cachedResp = await cache.match(path)
-    if (cachedResp) {
-      const cachedArray = new Uint8Array(await cachedResp.arrayBuffer())
-      const cachedHash = await computeSha256(cachedArray)
-      if (expectedSha && cachedHash !== expectedSha) {
-        // Invalidate mismatched cache entry
-        await cache.delete(path)
-      } else {
-        // Return cached artifact
-        const json = JSON.parse(new TextDecoder().decode(cachedArray)) as CompiledCircuit
-        return { circuit: json, rawBytes: cachedArray.byteLength }
-      }
+function loadCachedCircuit(path: string): Promise<LoadedCircuit> {
+  const existing = circuitPromises.get(path)
+  if (existing) return existing
+  const promise = loadCircuit(path).catch((error) => {
+    if (circuitPromises.get(path) === promise) {
+      circuitPromises.delete(path)
     }
-  }
+    throw error
+  })
+  circuitPromises.set(path, promise)
+  return promise
+}
 
-  // Fallback: fetch from network
+function loadHelperCircuit(): Promise<LoadedCircuit> {
+  return loadCachedCircuit('/noir/silent_witness_helper.json')
+}
+
+function loadMainCircuit(): Promise<LoadedCircuit> {
+  return loadCachedCircuit('/noir/silent_witness.json')
+}
+
+function loadAggregatorCircuit(): Promise<LoadedCircuit> {
+  return loadCachedCircuit('/noir/silent_witness_aggregator.json')
+}
+
+function loadAggregatorHelperCircuit(): Promise<LoadedCircuit> {
+  return loadCachedCircuit('/noir/silent_witness_aggregator_helper.json')
+}
+
+async function loadCircuit(path: string): Promise<LoadedCircuit> {
   const response = await fetch(path, { cache: 'no-store' })
   if (!response.ok) throw new CircuitInputError('circuit_load_failed')
   const { value, rawBytes } = await readBoundedCircuitArtifact<CompiledCircuit>(response, path)
-
-  // Store the fetched artifact in Cache Storage for future loads
-  if (typeof caches !== 'undefined') {
-    const cache = await caches.open('artifact-cache')
-    const respClone = response.clone()
-    await cache.put(path, respClone)
-  }
-
   return { circuit: value, rawBytes }
 }
 

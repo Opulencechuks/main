@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EVIDENCE_REPLACED_MESSAGE, useEvidence } from './useEvidence'
 import { ApiClientError } from '../services/apiError'
+import { FlowCancelledError } from '../utils'
 
 const { hashFileInWorkerMock, embedVideoMock, getWalletNetworkMock, registerProofOnStellarMock } =
   vi.hoisted(() => ({
@@ -858,6 +859,107 @@ describe('useEvidence upload admission and queue state', () => {
       })
       expect(result.current.stage).toBe('idle')
       expect(result.current.file).toBeNull()
+    })
+  })
+
+  describe('cancellation error classification', () => {
+    it('surfaces a server "job cancelled" error during registration instead of treating it as a user cancellation', async () => {
+      hashFileInWorkerMock.mockResolvedValue('a'.repeat(64))
+      embedVideoMock.mockResolvedValue({
+        embeddedBlob: new Blob(['embedded']),
+        embeddedHash: 'b'.repeat(64),
+        metadataHash: 'c'.repeat(64),
+      })
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: () => 'blob:embedded',
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        value: vi.fn(),
+      })
+
+      const { result } = renderHook(() => useEvidence())
+      act(() => {
+        result.current.setSelectedTier('source')
+      })
+      await act(async () => {
+        await result.current.handleEvidence(new File(['x'], 'evidence.mp4'))
+      })
+      await act(async () => {
+        await result.current.openReview()
+      })
+
+      getWalletNetworkMock.mockResolvedValueOnce('Test SDF Network ; September 2015')
+      registerProofOnStellarMock.mockRejectedValueOnce(new Error('job cancelled'))
+
+      await act(async () => {
+        await result.current.registerProof('GSOURCEGAUTH')
+      })
+
+      expect(result.current.stage).toBe('error')
+      expect(result.current.message).toBe('job cancelled')
+    })
+
+    it('surfaces a server "job cancelled" error during evidence embedding', async () => {
+      hashFileInWorkerMock.mockResolvedValue('a'.repeat(64))
+      embedVideoMock.mockRejectedValueOnce(new Error('job cancelled'))
+
+      const { result } = renderHook(() => useEvidence())
+      await act(async () => {
+        await result.current.handleEvidence(new File(['x'], 'evidence.mp4'))
+      })
+
+      expect(result.current.stage).toBe('error')
+      expect(result.current.message).toBe('job cancelled')
+    })
+
+    it('still classifies FlowCancelledError and AbortError as user cancellations during registration', async () => {
+      hashFileInWorkerMock.mockResolvedValue('a'.repeat(64))
+      embedVideoMock.mockResolvedValue({
+        embeddedBlob: new Blob(['embedded']),
+        embeddedHash: 'b'.repeat(64),
+        metadataHash: 'c'.repeat(64),
+      })
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        value: () => 'blob:embedded',
+      })
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        configurable: true,
+        value: vi.fn(),
+      })
+
+      const { result } = renderHook(() => useEvidence())
+      act(() => {
+        result.current.setSelectedTier('source')
+      })
+      await act(async () => {
+        await result.current.handleEvidence(new File(['x'], 'evidence.mp4'))
+      })
+      await act(async () => {
+        await result.current.openReview()
+      })
+
+      getWalletNetworkMock.mockResolvedValueOnce('Test SDF Network ; September 2015')
+      registerProofOnStellarMock.mockRejectedValueOnce(new FlowCancelledError())
+
+      await act(async () => {
+        await result.current.registerProof('GSOURCEGAUTH')
+      })
+
+      expect(result.current.stage).toBe('cancelled')
+      expect(result.current.message).toBe('Proof generation cancelled.')
+
+      getWalletNetworkMock.mockResolvedValueOnce('Test SDF Network ; September 2015')
+      registerProofOnStellarMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'))
+
+      await act(async () => {
+        await result.current.registerProof('GSOURCEGAUTH')
+      })
+
+      expect(result.current.stage).toBe('cancelled')
+      expect(result.current.message).toBe('Proof generation cancelled.')
     })
   })
 })

@@ -401,6 +401,70 @@ def clear_idempotency_record(record_id: int) -> None:
             conn.commit()
 
 
+EXPIRED_IDEMPOTENCY_PREDICATE_SQL = "status != 'PENDING' AND expires_at <= now()"
+IDEMPOTENCY_PURGE_BATCH_DEFAULT_SIZE = 100
+IDEMPOTENCY_PURGE_BATCH_MAX_SIZE = 5000
+
+
+def count_expired_idempotency_records() -> int:
+    """Return how many non-pending idempotency records are eligible for purge.
+
+    Read-only; shares ``EXPIRED_IDEMPOTENCY_PREDICATE_SQL`` with
+    ``purge_expired_idempotency_records`` so dry-run counts match real purges.
+    """
+    if not _db_available():
+        return 0
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT count(*) AS expired
+                FROM idempotency_records
+                WHERE {EXPIRED_IDEMPOTENCY_PREDICATE_SQL};
+                """
+            )
+            row = cur.fetchone()
+    return int(row["expired"]) if row else 0
+
+
+def purge_expired_idempotency_records(
+    batch_size: int = IDEMPOTENCY_PURGE_BATCH_DEFAULT_SIZE,
+) -> int:
+    """Delete expired non-pending idempotency records in a bounded batch.
+
+    PENDING records are never deleted here so active or reclaimable locks
+    remain governed by the lock-reclaim path. Returns the number of rows
+    deleted in this batch.
+    """
+    if not _db_available():
+        return 0
+    bounded_batch = max(1, min(int(batch_size), IDEMPOTENCY_PURGE_BATCH_MAX_SIZE))
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"""
+                WITH expired AS (
+                    SELECT id
+                    FROM idempotency_records
+                    WHERE {EXPIRED_IDEMPOTENCY_PREDICATE_SQL}
+                    ORDER BY id
+                    LIMIT %s
+                    FOR UPDATE SKIP LOCKED
+                ), deleted AS (
+                    DELETE FROM idempotency_records
+                    USING expired
+                    WHERE idempotency_records.id = expired.id
+                    RETURNING idempotency_records.id
+                )
+                SELECT count(*) AS deleted FROM deleted;
+                """,
+                (bounded_batch,),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return int(row["deleted"]) if row else 0
+
+
 def _extract_identity_tier() -> Optional[str]:
     """Extract the identity tier from a JSON request body when present."""
     if not has_request_context():

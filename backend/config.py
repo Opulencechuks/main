@@ -29,6 +29,8 @@ class AppConfig:
         for field in secret_fields:
             if field in raw:
                 raw[field] = raw[field] is not None
+        # Scoped keys carry owner addresses and credential digests; only the count is logged.
+        raw["register_scoped_keys"] = len(self.register_scoped_keys)
         return raw
     cors_origins: list[str]
     max_content_length: int
@@ -77,6 +79,9 @@ class AppConfig:
     stego_memory_limit_bytes: int = 536_870_912
     stego_cpu_limit_seconds: int = 60
     stego_pool_max_workers: int = 4
+    max_batch_size: int = 100
+    # Noir proof generation timeout
+    noir_proof_timeout_seconds: int = 180
     # External evidence fetch safety bounds
     external_fetch_connect_timeout_seconds: float = 5.0
     external_fetch_read_timeout_seconds: float = 10.0
@@ -171,14 +176,36 @@ def load_config() -> AppConfig:
         retention_classes={"default": 30, "short": 7, "long": 365},
         max_concurrent_requests=_int_env("MAX_CONCURRENT_REQUESTS", 50),
         max_queue_size=_int_env("MAX_QUEUE_SIZE", 100),
+        max_batch_size=_int_env("MAX_BATCH_SIZE", 100),
         max_concurrent_per_identity=_int_env("MAX_CONCURRENT_PER_IDENTITY", 5),
         admission_timeout_seconds=_float_env("ADMISSION_TIMEOUT_SECONDS", 5.0),
         verifier_cache_max_size=_int_env("VERIFIER_CACHE_MAX_SIZE", 10000),
         verifier_cache_positive_ttl_seconds=_float_env("VERIFIER_CACHE_POSITIVE_TTL_SECONDS", 86400.0),
         verifier_cache_negative_ttl_seconds=_float_env("VERIFIER_CACHE_NEGATIVE_TTL_SECONDS", 300.0),
-        stego_memory_limit_bytes=_int_env("STEGO_MEMORY_LIMIT_BYTES", 536_870_912),
-        stego_cpu_limit_seconds=_int_env("STEGO_CPU_LIMIT_SECONDS", 60),
-        stego_pool_max_workers=_int_env("STEGO_POOL_MAX_WORKERS", 4),
+        stego_memory_limit_bytes=_bounded_int_env(
+            "STEGO_MEMORY_LIMIT_BYTES",
+            STEGO_MEMORY_LIMIT_BYTES_DEFAULT,
+            min_value=STEGO_MEMORY_LIMIT_BYTES_MIN,
+            max_value=STEGO_MEMORY_LIMIT_BYTES_MAX,
+        ),
+        stego_cpu_limit_seconds=_bounded_int_env(
+            "STEGO_CPU_LIMIT_SECONDS",
+            STEGO_CPU_LIMIT_SECONDS_DEFAULT,
+            min_value=STEGO_CPU_LIMIT_SECONDS_MIN,
+            max_value=STEGO_CPU_LIMIT_SECONDS_MAX,
+        ),
+        stego_pool_max_workers=_bounded_int_env(
+            "STEGO_POOL_MAX_WORKERS",
+            STEGO_POOL_MAX_WORKERS_DEFAULT,
+            min_value=STEGO_POOL_MAX_WORKERS_MIN,
+            max_value=STEGO_POOL_MAX_WORKERS_MAX,
+        ),
+        noir_proof_timeout_seconds=_bounded_int_env(
+            "NOIR_PROOF_TIMEOUT_SECONDS",
+            NOIR_PROOF_TIMEOUT_SECONDS_DEFAULT,
+            min_value=NOIR_PROOF_TIMEOUT_SECONDS_MIN,
+            max_value=NOIR_PROOF_TIMEOUT_SECONDS_MAX,
+        ),
         external_fetch_connect_timeout_seconds=_float_env("EXTERNAL_FETCH_CONNECT_TIMEOUT_SECONDS", 5.0),
         external_fetch_read_timeout_seconds=_float_env("EXTERNAL_FETCH_READ_TIMEOUT_SECONDS", 10.0),
         external_fetch_max_response_bytes=_int_env("EXTERNAL_FETCH_MAX_RESPONSE_BYTES", 65_536),
@@ -237,6 +264,51 @@ def _optional_nonnegative_int_env(name: str) -> int | None:
         raise RuntimeError(f"{name} must be a non-negative integer") from exc
     if parsed < 0:
         raise RuntimeError(f"{name} must be a non-negative integer")
+    return parsed
+
+
+STEGO_MEMORY_LIMIT_BYTES_DEFAULT = 536_870_912
+STEGO_MEMORY_LIMIT_BYTES_MIN = 16_777_216
+STEGO_MEMORY_LIMIT_BYTES_MAX = 17_179_869_184
+
+STEGO_CPU_LIMIT_SECONDS_DEFAULT = 60
+STEGO_CPU_LIMIT_SECONDS_MIN = 1
+STEGO_CPU_LIMIT_SECONDS_MAX = 3600
+
+STEGO_POOL_MAX_WORKERS_DEFAULT = 4
+STEGO_POOL_MAX_WORKERS_MIN = 1
+STEGO_POOL_MAX_WORKERS_MAX = 64
+
+NOIR_PROOF_TIMEOUT_SECONDS_DEFAULT = 180
+NOIR_PROOF_TIMEOUT_SECONDS_MIN = 1
+NOIR_PROOF_TIMEOUT_SECONDS_MAX = 3600
+
+
+def _bounded_int_env(
+    name: str,
+    default: int,
+    *,
+    min_value: int,
+    max_value: int,
+) -> int:
+    """Parse an integer environment variable within [min_value, max_value].
+
+    Raises RuntimeError naming only the variable (never its raw value) when
+    malformed or out of range.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw.strip())
+    except ValueError as exc:
+        raise RuntimeError(
+            f"{name} must be an integer between {min_value} and {max_value}"
+        ) from exc
+    if parsed < min_value or parsed > max_value:
+        raise RuntimeError(
+            f"{name} must be between {min_value} and {max_value}"
+        )
     return parsed
 
 

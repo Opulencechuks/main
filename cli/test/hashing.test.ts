@@ -1,8 +1,17 @@
-import { describe, it, expect, beforeAll, afterAll, vi} from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, rmdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { sha256, canonicalHash, asHex32, asHexBytes, bytesToHex, hexToBytes } from '../src/hashing.js'
+import {
+  sha256,
+  canonicalHash,
+  canonicalJson,
+  NonFiniteNumberError,
+  asHex32,
+  asHexBytes,
+  bytesToHex,
+  hexToBytes,
+} from '../src/hashing.js'
 import { resolveHashOutput } from '../src/cli-helpers.js'
 
 describe('sha256', () => {
@@ -21,7 +30,7 @@ describe('sha256', () => {
   })
 
   it('handles Uint8Array input', () => {
-    const result = sha255(new Uint8Array([1, 2, 3]))
+    const result = sha256(new Uint8Array([1, 2, 3]))
     expect(result).toHaveLength(64)
   })
 })
@@ -70,7 +79,7 @@ describe('canonicalHash', () => {
     //   hashlib.sha256(canonical.encode()).hexdigest()
     const value = { b: 2, a: { d: 4, c: [3, { f: 6, e: 5 }] } }
     expect(canonicalHash(value)).toBe(
-      '4c15c37b2db1a3f5c4e6f7a8b9c0d1e2f3a4b5c6d7e8f90a9b0c1d2e3f4a5b6c'.replace(/^/, ''),
+      '17b797a3863ef78720bc11a2c6afe5b166c355997f20393d84db83e812c52b3a',
     )
   })
 })
@@ -99,8 +108,25 @@ describe('asHexBytes', () => {
     expect(asHexBytes('abcd')).toBe('abcd')
   })
 
+  it('accepts empty input', () => {
+    expect(asHexBytes('')).toBe('')
+  })
+
+  it('accepts long even-length input', () => {
+    const long = 'ab'.repeat(128)
+    expect(asHexBytes(long)).toBe('ab'.repeat(128))
+  })
+
+  it('lowercases mixed-case input', () => {
+    expect(asHexBytes('ABCDEF')).toBe('abcdef')
+  })
+
   it('throws on odd-length input', () => {
     expect(() => asHexBytes('abc')).toThrow('even-length')
+  })
+
+  it('throws on non-hex input', () => {
+    expect(() => asHexBytes('zz')).toThrow('even-length')
   })
 })
 
@@ -118,7 +144,7 @@ describe('bytesToHex', () => {
 describe('hexToBytes', () => {
   it('converts hex to Uint8Array', () => {
     const result = hexToBytes('abcdef')
-    expect(result).toEqual(new Uint8Array([pxab, 0xcd, 0xef]))
+    expect(result).toEqual(new Uint8Array([0xab, 0xcd, 0xef]))
   })
 
   it('round-trips with bytesToHex', () => {
@@ -140,6 +166,14 @@ describe('hexToBytes', () => {
 
   it('returns empty array for empty string', () => {
     expect(hexToBytes('')).toEqual(new Uint8Array([]))
+  })
+
+  it('converts long hex input', () => {
+    const hex = '01'.repeat(100)
+    const result = hexToBytes(hex)
+    expect(result).toHaveLength(100)
+    expect(result[0]).toBe(1)
+    expect(result[99]).toBe(1)
   })
 })
 
@@ -187,5 +221,27 @@ describe('hash command output', () => {
     } catch (err) {
       expect((err as { exitCode?: number }).exitCode).toBe(2)
     }
+  })
+})
+
+describe('canonicalHash JSON parity (#1774)', () => {
+  it('throws a typed NonFiniteNumberError for NaN and Infinity at any depth', () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => canonicalHash({ a: bad })).toThrow(NonFiniteNumberError)
+      expect(() => canonicalHash({ nested: { list: [1, bad] } })).toThrow(NonFiniteNumberError)
+    }
+  })
+
+  it('omits undefined members and encodes undefined array items as null, like JSON', () => {
+    expect(canonicalJson({ b: undefined, a: 1 })).toBe('{"a":1}')
+    expect(canonicalJson({ list: [1, undefined] })).toBe(JSON.stringify({ list: [1, null] }))
+    expect(canonicalHash({ a: 1, b: undefined })).toBe(canonicalHash({ a: 1 }))
+  })
+
+  it('matches the backend canonical_metadata_hash digest', () => {
+    // backend/envelope.py: canonical_metadata_hash({"title": "clip", "tags": ["b", "a"], "nested": {"z": 1, "a": None}})
+    expect(canonicalHash({ title: 'clip', tags: ['b', 'a'], nested: { z: 1, a: null } })).toBe(
+      '6b0276326d038efe141a552c1327516220703a4c383feabdde911bca0bc6a9e4',
+    )
   })
 })

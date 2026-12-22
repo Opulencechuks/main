@@ -1,3 +1,6 @@
+import { StrKey } from '@stellar/stellar-sdk'
+import { canonicalJson } from './canonicalJson'
+
 export type LineageOperation = 'crop' | 'transcode' | 'blur' | 'redact' | 'compose'
 
 export type TransformationManifest = {
@@ -26,41 +29,80 @@ export type TransformationManifestInput = {
 
 const SUPPORTED_OPERATIONS = new Set<LineageOperation>(['crop', 'transcode', 'blur', 'redact', 'compose'])
 
+/**
+ * Lineage fan-out cap shared with the backend and CLI
+ * (MAX_LINEAGE_FANOUT in backend/lineage.py and cli/src/verify-lineage.ts):
+ * manifests above it are rejected there, so creation fails closed here.
+ */
+export const MAX_LINEAGE_FANOUT = 4
+
+/** A 32-byte value encoded as hex: exactly 64 hex characters. */
+const HEX_32_BYTES = /^[0-9a-fA-F]{64}$/
+
+/**
+ * Normalize a 32-byte hex field: trim surrounding whitespace and lowercase
+ * for canonical serialization. Errors name the field only, never the value,
+ * so malformed input cannot leak into logs or rendered messages.
+ */
+function normalizeDigest(field: string, value: string): string {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  if (!HEX_32_BYTES.test(trimmed)) {
+    throw new Error(`Invalid ${field}`)
+  }
+  return trimmed.toLowerCase()
+}
+
+function normalizeParentProofIds(parentProofIds: string[]): string[] {
+  if (!Array.isArray(parentProofIds) || parentProofIds.length === 0 || parentProofIds.length > MAX_LINEAGE_FANOUT) {
+    throw new Error('Invalid parentProofIds')
+  }
+  const normalized = parentProofIds.map((parentProofId) => normalizeDigest('parentProofIds', parentProofId))
+  if (new Set(normalized).size !== normalized.length) {
+    throw new Error('Invalid parentProofIds')
+  }
+  return normalized
+}
+
+function normalizeActorAddress(actorAddress: string): string {
+  const trimmed = typeof actorAddress === 'string' ? actorAddress.trim() : ''
+  if (!StrKey.isValidEd25519PublicKey(trimmed)) {
+    throw new Error('Invalid actorAddress')
+  }
+  return trimmed
+}
+
 export function createTransformationManifest(input: TransformationManifestInput): TransformationManifest {
   if (!SUPPORTED_OPERATIONS.has(input.operationType)) {
     throw new Error('Unsupported lineage operation')
   }
 
+  // Validate and normalize every identifier before constructing the
+  // manifest, so a malformed lineage reference fails closed here instead
+  // of being serialized into a proof other parties must reject later.
+  const parentProofIds = normalizeParentProofIds(input.parentProofIds)
+  const parametersDigest = normalizeDigest('parametersDigest', input.parametersDigest)
+  const outputDigest = normalizeDigest('outputDigest', input.outputDigest)
+  const actorAddress = normalizeActorAddress(input.actorAddress)
+
   return {
     protocol: 'harpocrates',
     version: 2,
-    parentProofIds: input.parentProofIds,
+    parentProofIds,
     operationType: input.operationType,
-    parametersDigest: input.parametersDigest,
+    parametersDigest,
     toolIdentity: input.toolIdentity,
     toolVersion: input.toolVersion,
-    outputDigest: input.outputDigest,
+    outputDigest,
     network: input.network,
-    actorAddress: input.actorAddress,
+    actorAddress,
   }
 }
 
 /**
- * Recursively sort all keys in an object so that nested fields are preserved
- * during JSON serialization.
+ * Serialise with the shared canonical JSON encoding (recursive key sorting,
+ * ASCII escaping), matching backend/lineage.py's `json.dumps(sort_keys=True)`.
+ * A key-allowlist replacer would also filter nested objects' keys.
  */
-function sortKeysRecursive(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeysRecursive)
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      out[k] = sortKeysRecursive((value as Record<string, unknown>)[k])
-    }
-    return out
-  }
-  return value
-}
-
 export function serializeTransformationManifest(manifest: TransformationManifest): string {
-  return JSON.stringify(sortKeysRecursive(manifest))
+  return canonicalJson(manifest)
 }

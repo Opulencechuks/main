@@ -183,7 +183,17 @@ class AnalyticsEngine:
         if replay_guard is not None:
             self.replay_guard = replay_guard
         elif SessionReplayGuard is not None:
-            self.replay_guard = SessionReplayGuard()
+            max_nonces = 16_384
+            max_nonces_per_session = 512
+            if self.config is not None and hasattr(self.config, "limits"):
+                max_nonces = getattr(self.config.limits, "max_pending_nonces", max_nonces)
+                max_nonces_per_session = getattr(
+                    self.config.limits, "max_nonces_per_session", max_nonces_per_session
+                )
+            self.replay_guard = SessionReplayGuard(
+                max_nonces=max_nonces,
+                max_nonces_per_session=max_nonces_per_session,
+            )
         else:
             self.replay_guard = None
 

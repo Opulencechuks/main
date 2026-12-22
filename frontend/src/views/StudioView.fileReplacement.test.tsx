@@ -126,7 +126,7 @@ const verifiedProvenance: ProvenanceRecord = {
   links: { transaction: null, contract: 'https://example.invalid/contract' },
   mismatches: [],
   staleness: { stale: false },
-  disputes: { openCount: null },
+  disputes: { status: 'loading', openCount: null },
   fetchedAt: '2026-01-01T00:05:00.000Z',
 }
 

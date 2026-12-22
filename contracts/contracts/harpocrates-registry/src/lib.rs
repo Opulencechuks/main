@@ -667,6 +667,8 @@ pub enum ProposalAction {
     RevokeCredentialRoot = 4,
     ExpireCredentialRoot = 5,
     UpgradeWasm = 6,
+    /// Lower (or set) the timelock minimum delay through the timelock itself (#1762).
+    SetTimelockMinDelay = 7,
 }
 
 pub const DEFAULT_SCOPE_EPOCH: u64 = 0;
@@ -1170,6 +1172,15 @@ pub struct ProofRevoked {
     #[topic]
     pub proof_id: BytesN<32>,
     pub status: u32,
+}
+
+/// Emitted after an explicit, successful administrative proof expiry.
+#[contractevent(topics = ["proof", "expire"])]
+pub struct ProofExpired {
+    #[topic]
+    pub proof_id: BytesN<32>,
+    pub reason_code: u32,
+    pub admin: Address,
 }
 
 #[contractevent(topics = ["issuer", "add"])]
@@ -2448,6 +2459,14 @@ pub enum RegistryError {
     InvalidRoleInvitationExpiry = 115,
     /// The pending role invitation has expired and can no longer be accepted.
     RoleInvitationExpired = 116,
+    /// The `schema_hash` is already registered.
+    DuplicateSchema = 117,
+    /// Schema registration supplied version 0 or an attribute count outside `1..=16`.
+    InvalidSchemaParameters = 118,
+    /// A revoked proof cannot transition to expired.
+    ProofAlreadyRevoked = 119,
+    /// `set_timelock_min_delay_secs` was asked to lower the delay; use a timelocked proposal.
+    TimelockDecreaseRequiresProposal = 120,
 }
 
 /// Maximum TTL for an expiring admin role invitation (30 days).
@@ -3689,8 +3708,11 @@ impl HarpocratesRegistry {
         payload: BytesN<32>,
     ) -> u32 {
         require_admin(&env, &admin);
-        if action == 0 || action > 6 || action == 5 {
+        if action == 0 || action > 7 || action == 5 {
             panic_with_error!(&env, RegistryError::InvalidProposalAction);
+        }
+        if action == ProposalAction::SetTimelockMinDelay as u32 {
+            validate_timelock_delay(&env, decode_u64_payload(&payload));
         }
         let pending_count: u32 = count_pending_proposals(&env);
         if pending_count >= MAX_PENDING_TIMELOCK_PROPOSALS {
@@ -3813,7 +3835,10 @@ impl HarpocratesRegistry {
         if proposal.cancelled {
             panic_with_error!(&env, RegistryError::ProposalCancelled);
         }
-        if proposal.action == ProposalAction::UpgradeWasm as u32 {
+        // A delay change must wait out the delay it changes, so it has no emergency path.
+        if proposal.action == ProposalAction::UpgradeWasm as u32
+            || proposal.action == ProposalAction::SetTimelockMinDelay as u32
+        {
             panic_with_error!(&env, RegistryError::InvalidProposalAction);
         }
         // Intent digest: the emergency path is not a bypass (#1184).
@@ -3920,10 +3945,12 @@ impl HarpocratesRegistry {
 
     pub fn set_timelock_min_delay_secs(env: Env, admin: Address, delay_secs: u64) {
         require_admin(&env, &admin);
-        if delay_secs == 0 || delay_secs > MAX_TIMELOCK_MIN_DELAY_SECS {
-            panic_with_error!(&env, RegistryError::InvalidTimelockDelay);
-        }
+        validate_timelock_delay(&env, delay_secs);
         let previous = get_timelock_min_delay(&env);
+        // Increases apply at once; a decrease must go through a SetTimelockMinDelay proposal.
+        if delay_secs < previous {
+            panic_with_error!(&env, RegistryError::TimelockDecreaseRequiresProposal);
+        }
         env.storage()
             .persistent()
             .set(&DataKey::TimelockMinDelay, &delay_secs);
@@ -5709,7 +5736,7 @@ impl HarpocratesRegistry {
 
         let mut record = get_proof_record(&env, &proof_id);
         if record.status == STATUS_REVOKED {
-            panic_with_error!(&env, RegistryError::Unauthorized);
+            panic_with_error!(&env, RegistryError::ProofAlreadyRevoked);
         }
         if record.status == STATUS_EXPIRED {
             panic_with_error!(&env, RegistryError::AlreadyExpired);
@@ -5724,9 +5751,15 @@ impl HarpocratesRegistry {
             &env,
             &proof_id,
             ProofLifecycleAction::Expired as u32,
-            Some(admin),
+            Some(admin.clone()),
             reason_code,
         );
+        ProofExpired {
+            proof_id,
+            reason_code,
+            admin,
+        }
+        .publish(&env);
     }
 
     pub fn correct_proof(
@@ -7113,11 +7146,11 @@ impl HarpocratesRegistry {
             .persistent()
             .has(&DataKey::Schema(schema_hash.clone()))
         {
-            panic_with_error!(&env, RegistryError::DuplicateProof);
+            panic_with_error!(&env, RegistryError::DuplicateSchema);
         }
 
-        if attribute_count == 0 || attribute_count > 16 {
-            panic_with_error!(&env, RegistryError::InvalidPublicInputs);
+        if version == 0 || attribute_count == 0 || attribute_count > 16 {
+            panic_with_error!(&env, RegistryError::InvalidSchemaParameters);
         }
 
         let created_at = env.ledger().timestamp();
@@ -10336,7 +10369,37 @@ fn dispatch_timelocked_action(env: &Env, proposal: &TimelockProposal) {
             }
             .publish(env);
         }
+        7 => {
+            let delay_secs = decode_u64_payload(&proposal.payload);
+            validate_timelock_delay(env, delay_secs);
+            let previous = get_timelock_min_delay(env);
+            env.storage()
+                .persistent()
+                .set(&DataKey::TimelockMinDelay, &delay_secs);
+            TimelockMinDelaySet {
+                previous_delay: previous,
+                new_delay: delay_secs,
+                set: Symbol::new(env, "set"),
+                set_by: proposal.proposer.clone(),
+            }
+            .publish(env);
+        }
         _ => panic_with_error!(env, RegistryError::InvalidProposalAction),
+    }
+}
+
+/// Big-endian `u64` in the first 8 bytes of a 32-byte proposal payload.
+fn decode_u64_payload(payload: &BytesN<32>) -> u64 {
+    let mut payload_bytes = [0u8; 32];
+    payload.copy_into_slice(&mut payload_bytes);
+    let mut value = [0u8; 8];
+    value.copy_from_slice(&payload_bytes[..8]);
+    u64::from_be_bytes(value)
+}
+
+fn validate_timelock_delay(env: &Env, delay_secs: u64) {
+    if delay_secs == 0 || delay_secs > MAX_TIMELOCK_MIN_DELAY_SECS {
+        panic_with_error!(env, RegistryError::InvalidTimelockDelay);
     }
 }
 
@@ -10978,3 +11041,48 @@ mod test_uninitialized;
 mod test_upgrade_compat;
 #[cfg(test)]
 mod test_verifier_versions;
+
+// -----------------------------------------------------------------------------
+// Selective-disclosure parser fuzzing support
+// -----------------------------------------------------------------------------
+
+#[cfg(any(feature = "fuzzing", test))]
+pub fn fuzz_parse_selective_disclosure_inputs(env: &Env, public_inputs: &Bytes) -> bool {
+    // Reject malformed lengths without triggering the contract's expected
+    // panic. Valid-length inputs are passed to the actual production parser.
+    if public_inputs.len() != 352 {
+        return false;
+    }
+
+    let _ = parse_selective_disclosure_inputs(env, public_inputs);
+    true
+}
+
+#[cfg(test)]
+mod selective_disclosure_parser_boundary_tests {
+    use super::*;
+    use soroban_sdk::{Bytes, Env};
+
+    #[test]
+    fn accepts_exact_selective_disclosure_input_length() {
+        let env = Env::default();
+        let input = Bytes::from_array(&env, &[0u8; 352]);
+
+        assert!(fuzz_parse_selective_disclosure_inputs(&env, &input));
+    }
+
+    #[test]
+    fn rejects_malformed_selective_disclosure_input_lengths() {
+        let env = Env::default();
+
+        let data = [0u8; 704];
+        for length in [0usize, 1, 351, 353, 704] {
+            let input = Bytes::from_slice(&env, &data[..length]);
+
+            assert!(
+                !fuzz_parse_selective_disclosure_inputs(&env, &input),
+                "expected rejection for input length {length}"
+            );
+        }
+    }
+}

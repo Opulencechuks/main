@@ -88,6 +88,8 @@ export type ChainVerifierState = {
   overlapWindow: string
   rollbackWindow: string
   rollbackWindowEnd: string
+  /** True when the read required a ledger restore and could not be decoded as a normal read. */
+  restoreRequired: boolean
 }
 
 export type ChainProofRecord = {
@@ -204,6 +206,7 @@ export type RegistryMethod =
   | 'get_schema'
   | 'get_verifier_state'
   | 'get_open_dispute_count'
+  | 'get_pause_state'
   | 'get_proof'
   | 'verify_proof'
   | 'expire_proof'

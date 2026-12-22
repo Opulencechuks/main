@@ -33,8 +33,8 @@ from db import (
     update_tx_status,
 )
 from envelope import canonical_metadata_hash
-from stego import embed_metadata, extract_metadata, sha256_file
-from noir import generate_silent_witness
+from stego import configure_stego_limits, embed_metadata, extract_metadata, sha256_file
+from noir import configure_noir_timeout, generate_silent_witness
 from app import normalize_filename, redact_metadata
 from config import load_config
 
@@ -310,6 +310,12 @@ def run_worker(
 ):
     init_db()
     config = load_config()
+    configure_stego_limits(
+        memory_limit_bytes=config.stego_memory_limit_bytes,
+        cpu_limit_seconds=config.stego_cpu_limit_seconds,
+        pool_max_workers=config.stego_pool_max_workers,
+    )
+    configure_noir_timeout(config.noir_proof_timeout_seconds)
     LOGGER.info("Worker started with config summary")
     log_structured(LOGGER, logging.INFO, {"event": "worker_start", "config": config.redacted_summary()})
     LOGGER.info(f"Starting worker {WORKER_ID}")

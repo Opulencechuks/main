@@ -167,6 +167,90 @@ class TestSafeUrlopen:
         with pytest.raises(ValueError, match="max_bytes"):
             safe_urlopen(self._req(), max_bytes=0)
 
+    def test_rejects_non_positive_total_timeout(self):
+        from fetch_external import safe_urlopen
+
+        with pytest.raises(ValueError, match="total_timeout"):
+            safe_urlopen(self._req(), total_timeout=0.0)
+
+    def test_raises_fetch_timeout_when_total_deadline_elapsed_during_chunked_reads(self):
+        """A peer that drips bytes slowly must not hold a worker past total_timeout."""
+        from fetch_external import FetchTimeoutError, safe_urlopen
+
+        # Simulate wall-clock advancing across reads while each socket read
+        # returns a small chunk within the per-read timeout.
+        ticks = iter([0.0, 0.0, 0.1, 0.4, 0.8, 1.2, 1.6])
+
+        def fake_monotonic():
+            try:
+                return next(ticks)
+            except StopIteration:
+                return 9.9
+
+        class _SlowDripResp:
+            status = 200
+
+            def read(self, size):
+                return b"a"  # never EOF on its own; deadline must stop us
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("fetch_external.time.monotonic", side_effect=fake_monotonic):
+            with mock.patch("urllib.request.urlopen", return_value=_SlowDripResp()):
+                with pytest.raises(FetchTimeoutError, match="total timeout"):
+                    safe_urlopen(
+                        self._req(),
+                        connect_timeout=5.0,
+                        read_timeout=5.0,
+                        total_timeout=0.5,
+                        max_bytes=1024,
+                    )
+
+    def test_total_deadline_allows_complete_response_within_budget(self):
+        """Total deadline should not break a response that finishes in time."""
+        from fetch_external import safe_urlopen
+
+        ticks = iter([0.0, 0.0, 0.1, 0.2, 0.3, 0.4])
+
+        def fake_monotonic():
+            try:
+                return next(ticks)
+            except StopIteration:
+                return 0.4
+
+        chunks = [b"hello", b" ", b"world"]
+        chunk_iter = iter(chunks)
+
+        class _Resp:
+            status = 200
+
+            def read(self, size):
+                try:
+                    return next(chunk_iter)
+                except StopIteration:
+                    return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("fetch_external.time.monotonic", side_effect=fake_monotonic):
+            with mock.patch("urllib.request.urlopen", return_value=_Resp()):
+                result = safe_urlopen(
+                    self._req(),
+                    connect_timeout=1.0,
+                    read_timeout=1.0,
+                    total_timeout=5.0,
+                    max_bytes=1024,
+                )
+        assert result.body == b"hello world"
+
     # --- chunked accumulation ---
 
     def test_multi_chunk_accumulates_correctly(self):

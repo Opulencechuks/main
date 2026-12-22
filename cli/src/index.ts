@@ -21,7 +21,7 @@
  * ```
  */
 
-export { sha256, canonicalHash, asHex32, asHexBytes, bytesToHex, hexToBytes } from './hashing.js'
+export { sha256, canonicalJson, canonicalHash, asHex32, asHexBytes, bytesToHex, hexToBytes } from './hashing.js'
 export {
   validateMetadata,
   canonicalMetadataHash,

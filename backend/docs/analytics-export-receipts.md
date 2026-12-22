@@ -54,3 +54,12 @@ ids, event names, message summaries, labels, counters, or account, session
 or correlation tags. Unverified shadow receipts also omit the candidate
 count and consent policy revision. The output itself is referenced only by
 its fixed-size SHA-256 digest.
+
+## Import safety
+
+When a serialized export payload is re-imported via `import_json_logs`, export
+safety is **recomputed** from each entry's actual content — `export_safe`,
+`sanitized`, and `export_signature` values carried in the payload are ignored.
+Entries that fail revalidation are quarantined (dropped). See
+[analytics-import-safety.md](analytics-import-safety.md) for the full pipeline
+and the rejection-report interface.

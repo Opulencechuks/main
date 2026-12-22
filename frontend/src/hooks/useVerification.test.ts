@@ -5,7 +5,13 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
+import { StrKey } from '@stellar/stellar-sdk'
 import { useVerification } from './useVerification'
+
+const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015'
+const MAINNET_PASSPHRASE = 'Public Global Stellar Network ; September 2015'
+const CONTRACT_A = StrKey.encodeContract(new Uint8Array(32).fill(1))
+const CONTRACT_B = StrKey.encodeContract(new Uint8Array(32).fill(2))
 
 // We stub the verificationService and evidenceService dynamic imports
 vi.mock('../services/verificationService', () => ({
@@ -485,8 +491,8 @@ describe('useVerification – cancellation and race handling', () => {
         videoHash: hashA,
         proofId: 'p-a',
         metadataHash: '',
-        network: 'Test SDF Future Network ; October 2022',
-        contractId: 'C123',
+        network: TESTNET_PASSPHRASE,
+        contractId: '',
       })
     })
 
@@ -504,8 +510,8 @@ describe('useVerification – cancellation and race handling', () => {
         videoHash: hashB,
         proofId: 'p-b',
         metadataHash: '',
-        network: 'Test SDF Future Network ; October 2022',
-        contractId: 'C123',
+        network: TESTNET_PASSPHRASE,
+        contractId: '',
       })
     })
 
@@ -545,8 +551,8 @@ describe('useVerification – cancellation and race handling', () => {
         videoHash: hashA,
         proofId: 'p-a',
         metadataHash: '',
-        network: 'Test SDF Future Network ; October 2022',
-        contractId: 'C123',
+        network: TESTNET_PASSPHRASE,
+        contractId: '',
       })
     })
 
@@ -559,8 +565,8 @@ describe('useVerification – cancellation and race handling', () => {
         videoHash: hashB,
         proofId: 'p-b',
         metadataHash: '',
-        network: 'Test SDF Future Network ; October 2022',
-        contractId: 'C123',
+        network: TESTNET_PASSPHRASE,
+        contractId: '',
       })
     })
 
@@ -826,5 +832,205 @@ describe('useVerification – offline mode', () => {
 
     expect(result.current.verifyResult).not.toContain('evidence.mp4')
     expect(result.current.verifyResult).not.toContain('witness-secret-x')
+  })
+})
+
+// ── shared verification link enforcement ──────────────────────────────────
+
+describe('useVerification.loadSharedVerification – identifier enforcement', () => {
+  const VIDEO_HASH = 'a'.repeat(64)
+  const PROOF_ID = 'b'.repeat(64)
+  const METADATA_HASH = 'c'.repeat(64)
+
+  const MATCHING_PAYLOAD = {
+    protocol: 'harpocrates-verification-link' as const,
+    version: 1 as const,
+    videoHash: VIDEO_HASH,
+    proofId: PROOF_ID,
+    metadataHash: METADATA_HASH,
+    network: TESTNET_PASSPHRASE,
+    contractId: CONTRACT_A,
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('succeeds when network, contract ID, proof ID, and metadata hash all agree', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    vm.fetchProofEventsByVideo.mockResolvedValue([
+      {
+        id: 1,
+        event_type: 'registered',
+        file_name: null,
+        video_hash: VIDEO_HASH,
+        proof_id: PROOF_ID,
+        tier: 'silent',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    vm.getOnChainProof.mockResolvedValue({
+      videoHash: VIDEO_HASH,
+      metadataHash: METADATA_HASH,
+      proofId: PROOF_ID,
+      tier: 1,
+      status: 1,
+      createdAt: '1000',
+      expiresAt: 0,
+      source: null,
+      issuer: null,
+    })
+
+    const { result } = renderHook(() => useVerification())
+    await act(async () => {
+      await result.current.loadSharedVerification(MATCHING_PAYLOAD)
+    })
+
+    expect(result.current.status).toBe('success')
+    expect(result.current.errorCode).toBeNull()
+    expect(result.current.verifyResult).toMatch(/Public verification record loaded/i)
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH before querying when network disagrees', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    const { result } = renderHook(() => useVerification())
+
+    await act(async () => {
+      await result.current.loadSharedVerification({
+        ...MATCHING_PAYLOAD,
+        network: MAINNET_PASSPHRASE,
+      })
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/network/i)
+    expect(vm.fetchProofEventsByVideo).not.toHaveBeenCalled()
+    expect(vm.getOnChainProof).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH before querying when contract ID disagrees', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    const { result } = renderHook(() => useVerification())
+
+    await act(async () => {
+      await result.current.loadSharedVerification({
+        ...MATCHING_PAYLOAD,
+        contractId: CONTRACT_B,
+      })
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/contract ID/i)
+    expect(vm.fetchProofEventsByVideo).not.toHaveBeenCalled()
+    expect(vm.getOnChainProof).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH when deployment contract ID is unconfigured', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', '')
+    const vm = await getVerifMock()
+    const { result } = renderHook(() => useVerification())
+
+    await act(async () => {
+      await result.current.loadSharedVerification(MATCHING_PAYLOAD)
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/contract ID/i)
+    expect(vm.fetchProofEventsByVideo).not.toHaveBeenCalled()
+    expect(vm.getOnChainProof).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH when loaded on-chain proof ID disagrees', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    vm.fetchProofEventsByVideo.mockResolvedValue([])
+    vm.getOnChainProof.mockResolvedValue({
+      videoHash: VIDEO_HASH,
+      metadataHash: METADATA_HASH,
+      proofId: 'f'.repeat(64),
+      tier: 1,
+      status: 1,
+      createdAt: '1000',
+      expiresAt: 0,
+      source: null,
+      issuer: null,
+    })
+
+    const { result } = renderHook(() => useVerification())
+    await act(async () => {
+      await result.current.loadSharedVerification(MATCHING_PAYLOAD)
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/proof ID/i)
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH when loaded DB events disagree on proof ID', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    vm.fetchProofEventsByVideo.mockResolvedValue([
+      {
+        id: 1,
+        event_type: 'registered',
+        file_name: null,
+        video_hash: VIDEO_HASH,
+        proof_id: 'e'.repeat(64),
+        tier: 'silent',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    vm.getOnChainProof.mockResolvedValue(null)
+
+    const { result } = renderHook(() => useVerification())
+    await act(async () => {
+      await result.current.loadSharedVerification(MATCHING_PAYLOAD)
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/proof ID/i)
+  })
+
+  it('fails closed with SHARE_LINK_MISMATCH when loaded on-chain metadata hash disagrees', async () => {
+    vi.stubEnv('VITE_HARPOCRATES_REGISTRY_ID', CONTRACT_A)
+    const vm = await getVerifMock()
+    vm.fetchProofEventsByVideo.mockResolvedValue([
+      {
+        id: 1,
+        event_type: 'registered',
+        file_name: null,
+        video_hash: VIDEO_HASH,
+        proof_id: PROOF_ID,
+        tier: 'silent',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+    ])
+    vm.getOnChainProof.mockResolvedValue({
+      videoHash: VIDEO_HASH,
+      metadataHash: '9'.repeat(64),
+      proofId: PROOF_ID,
+      tier: 1,
+      status: 1,
+      createdAt: '1000',
+      expiresAt: 0,
+      source: null,
+      issuer: null,
+    })
+
+    const { result } = renderHook(() => useVerification())
+    await act(async () => {
+      await result.current.loadSharedVerification(MATCHING_PAYLOAD)
+    })
+
+    expect(result.current.status).toBe('error')
+    expect(result.current.errorCode).toBe('SHARE_LINK_MISMATCH')
+    expect(result.current.verifyResult).toMatch(/metadata hash/i)
   })
 })

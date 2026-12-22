@@ -6,6 +6,8 @@ Usage (run from ``backend/`` with ``DATABASE_URL`` set)::
     python manage.py [--json] drift
     python manage.py [--json] retention (--dry-run | --run) [--batch-size N]
     python manage.py [--json] reconcile [--limit N]
+    python manage.py [--json] webhook-dead-letter [--limit N]
+    python manage.py [--json] webhook-dead-letter --requeue ID [ID ...] [--dry-run]
 
 Exit codes:
 
@@ -239,6 +241,40 @@ def _cmd_projection_reconcile(args: argparse.Namespace) -> tuple[int, dict[str, 
     }
 
 
+def _cmd_webhook_dead_letter(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    import webhook
+
+    if args.requeue:
+        if len(args.requeue) > webhook.DEAD_LETTER_REQUEUE_MAX_BATCH:
+            return EXIT_USAGE, {
+                "command": "webhook-dead-letter",
+                "ok": False,
+                "error": (
+                    "at most "
+                    f"{webhook.DEAD_LETTER_REQUEUE_MAX_BATCH} deliveries can be "
+                    "requeued at once"
+                ),
+            }
+        result = webhook.requeue_dead_lettered_deliveries(
+            args.requeue, dry_run=args.dry_run
+        )
+        return EXIT_OK, {
+            "command": "webhook-dead-letter",
+            "ok": True,
+            "action": "requeue",
+            **result,
+        }
+
+    deliveries = webhook.list_dead_lettered_deliveries(limit=args.limit)
+    return EXIT_OK, {
+        "command": "webhook-dead-letter",
+        "ok": True,
+        "action": "list",
+        "count": len(deliveries),
+        "deliveries": deliveries,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="manage.py",
@@ -284,6 +320,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="maximum pending rows to reconcile (capped at 50)",
     )
     reconcile.set_defaults(handler=_cmd_reconcile)
+
+    webhook_dead_letter = sub.add_parser(
+        "webhook-dead-letter",
+        help="list or requeue dead-lettered webhook deliveries",
+    )
+    webhook_dead_letter.add_argument(
+        "--requeue",
+        type=_positive_int,
+        nargs="+",
+        metavar="ID",
+        default=None,
+        help="delivery ids to move back to pending (default: list only)",
+    )
+    webhook_dead_letter.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report what would be requeued without modifying deliveries",
+    )
+    webhook_dead_letter.add_argument(
+        "--limit",
+        type=_bounded_positive_int(1_000),
+        default=100,
+        help="maximum dead-lettered deliveries to list (default: 100, maximum: 1000)",
+    )
+    webhook_dead_letter.set_defaults(handler=_cmd_webhook_dead_letter)
 
     projection_reconcile = sub.add_parser(
         "projection-reconcile",

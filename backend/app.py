@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+from typing import Any
 from workspace import EncryptedWorkspace
 import time
 import uuid
@@ -57,6 +58,7 @@ from db import (
     database_url,
     decode_proof_events_cursor,
     find_proof_events_by_video,
+    find_proof_events_by_video_and_proof_id,
     find_proof_events_by_proof_id,
     find_proof_owner,
     find_lineage_by_output_digest,
@@ -132,11 +134,16 @@ from storage import get_job_output_path
 from retention import init_retention_worker
 from metrics import collector as metrics_collector
 try:
-    from noir import generate_silent_witness, generate_aggregated_proof
+    from noir import (
+        configure_noir_timeout,
+        generate_aggregated_proof,
+        generate_silent_witness,
+    )
 except ImportError:
+    configure_noir_timeout = None
     generate_silent_witness = None
     generate_aggregated_proof = None
-from envelope import ALLOWED_TIERS, validate_v2 as validate_embed_metadata
+from envelope import ALLOWED_TIERS, is_hex_32, validate_v2 as validate_embed_metadata
 from metadata_errors import (
     METADATA_MALFORMED,
     METADATA_OVERSIZED,
@@ -146,7 +153,14 @@ from metadata_errors import (
 )
 from schema import discover_schemas, resolve_schema, validate_selective_disclosure_input
 from verification_receipt import build_verification_receipt
-from stego import StegoLimitExceededError, canonical_metadata_hash, embed_metadata, extract_metadata, sha256_file
+from stego import (
+    StegoLimitExceededError,
+    canonical_metadata_hash,
+    configure_stego_limits,
+    embed_metadata,
+    extract_metadata,
+    sha256_file,
+)
 from capture_attestation import (
     build_assurance_schema,
     canonical_attestation_hash,
@@ -389,6 +403,13 @@ def clamp_lineage_limit(value: object, *, default: int = 25, maximum: int = 100)
 def create_app() -> Flask:
     load_dotenv()
     config = load_config()
+    configure_stego_limits(
+        memory_limit_bytes=config.stego_memory_limit_bytes,
+        cpu_limit_seconds=config.stego_cpu_limit_seconds,
+        pool_max_workers=config.stego_pool_max_workers,
+    )
+    if configure_noir_timeout is not None:
+        configure_noir_timeout(config.noir_proof_timeout_seconds)
     configure_tracing(
         enabled=config.tracing_enabled,
         service_name=config.tracing_service_name,
@@ -720,15 +741,23 @@ def create_app() -> Flask:
             # REGISTER_API_KEY_PREVIOUS has its own optional expiry.
             expires = config.register_api_key_expires
             primary_expired = expires is not None and now >= expires
+            entry_expired = (
+                principal is not None
+                and principal.expires_at is not None
+                and now >= principal.expires_at
+            )
             previous_expires = config.register_api_key_previous_expires
-            if primary_expired:
+            # Only a token that actually matched an expired credential may learn
+            # that it expired; anything else is indistinguishable from invalid.
+            matched_expired = principal is not None and (primary_expired or entry_expired)
+            if matched_expired:
                 principal = None
             if principal is None and previous_principal is not None and (
                 previous_expires is None or now < previous_expires
             ):
                 principal = previous_principal
             if principal is None:
-                if primary_expired:
+                if matched_expired:
                     return reject(register_auth.REASON_EXPIRED, "API key has expired")
                 return reject(register_auth.REASON_INVALID, "Invalid API key")
 
@@ -1055,7 +1084,9 @@ def create_app() -> Flask:
             response.headers["X-Harpocrates-Source-Hash"] = source_hash
             response.headers["X-Harpocrates-Embedded-Hash"] = embedded_hash
             response.headers["X-Harpocrates-Metadata-Hash"] = metadata_hash
-            response.headers["X-Harpocrates-Db-Event"] = str(db_event)
+            _db_event_header = _format_db_event_header(db_event)
+            if _db_event_header:
+                response.headers["X-Harpocrates-Db-Event"] = _db_event_header
             if config.expose_metadata_header:
                 response.headers["X-Harpocrates-Metadata"] = base64.b64encode(
                     json.dumps(metadata, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -1144,6 +1175,12 @@ def create_app() -> Flask:
             return jsonify({"error": "chunk is required"}), 400
         if chunk_index < 0:
             return jsonify({"error": "chunk_index must be non-negative"}), 400
+        if chunk_index >= upload_session_store.max_chunks:
+            return error_response(
+                code="INVALID_CHUNK_INDEX",
+                message="chunk_index is out of bounds",
+                status=400,
+            )
 
         session_token, owner = _extract_upload_session_auth()
         chunk_sha256 = (request.headers.get("X-Chunk-Sha256") or "").strip() or None
@@ -1356,7 +1393,9 @@ def create_app() -> Flask:
         response.headers["X-Harpocrates-Source-Hash"] = source_hash
         response.headers["X-Harpocrates-Embedded-Hash"] = embedded_hash
         response.headers["X-Harpocrates-Metadata-Hash"] = metadata_hash
-        response.headers["X-Harpocrates-Db-Event"] = str(db_event)
+        _db_event_header = _format_db_event_header(db_event)
+        if _db_event_header:
+            response.headers["X-Harpocrates-Db-Event"] = _db_event_header
         response.headers["X-Harpocrates-Retention-Class"] = retention_class
         if config.expose_metadata_header:
             response.headers["X-Harpocrates-Metadata"] = base64.b64encode(
@@ -1497,6 +1536,7 @@ def create_app() -> Flask:
                 message="video_hash must be a 32-byte hex string",
                 status=400,
             )
+        video_hash = video_hash.lower()
 
         limit = request.args.get("limit", "25")
         cursor_token = request.args.get("cursor")
@@ -1554,6 +1594,7 @@ def create_app() -> Flask:
                 message="output_digest must be a 32-byte hex string",
                 status=400,
             )
+        output_digest = output_digest.lower()
 
         record = find_lineage_by_output_digest(output_digest)
         if not record:
@@ -1579,6 +1620,8 @@ def create_app() -> Flask:
             return jsonify({"error": "outputDigest is required"}), 400
         if not is_hex_32(output_digest):
             return jsonify({"error": "outputDigest must be a 32-byte hex string"}), 400
+        output_digest = output_digest.lower()
+        payload = {**payload, "outputDigest": output_digest}
 
         try:
             manifest_canonical = canonical_lineage_manifest(payload)
@@ -1648,15 +1691,23 @@ def create_app() -> Flask:
                 results.append({"status": "malformed", "error": "must provide videoHash or proofId", "index": idx})
                 continue
 
+            if video_hash is not None:
+                video_hash = video_hash.lower()
+            if proof_id is not None:
+                proof_id = proof_id.lower()
+
             try:
                 events = []
-                if video_hash:
+                truncated = False
+                if video_hash and proof_id:
+                    # Targeted query on both columns avoids filtering one page and
+                    # missing proofs that fall beyond the default page boundary.
+                    events, truncated = find_proof_events_by_video_and_proof_id(video_hash, proof_id)
+                elif video_hash:
                     events, _ = find_proof_events_by_video(video_hash)
-                    if proof_id:
-                        events = [e for e in events if e.get("proof_id") == proof_id]
                 else:
                     events = find_proof_events_by_proof_id(proof_id)
-                
+
                 if not events:
                     results.append({"videoHash": video_hash, "proofId": proof_id, "status": "not_found", "events": [], "index": idx})
                 else:
@@ -1668,7 +1719,7 @@ def create_app() -> Flask:
                         e.get("tx_status") == "revoked" or e.get("event_type") == "revoke"
                         for e in events
                     )
-                    
+
                     if has_revoked:
                         status = "revoked"
                     elif has_confirmed:
@@ -1677,11 +1728,38 @@ def create_app() -> Flask:
                         status = "failed"
                     else:
                         status = "pending"
-                        
-                    results.append({"videoHash": video_hash, "proofId": proof_id, "status": status, "events": events, "index": idx})
+
+                    result: dict[str, Any] = {
+                        "videoHash": video_hash,
+                        "proofId": proof_id,
+                        "status": status,
+                        "events": events,
+                        "index": idx,
+                    }
+                    if truncated:
+                        result["truncated"] = True
+                    results.append(result)
             except Exception as e:
-                # Catch dependency failure (e.g. database down) gracefully for the batch item
-                results.append({"videoHash": video_hash, "proofId": proof_id, "status": "dependency_failure", "error": str(e), "index": idx})
+                # Catch dependency failure (e.g. database down) gracefully for the batch item.
+                # Log the real exception under the request ID for server-side diagnosis but
+                # never expose raw driver messages or hostnames to callers.
+                log_structured(
+                    LOGGER,
+                    logging.ERROR,
+                    {
+                        "event": "verify_batch_dependency_failure",
+                        "request_id": request_id(),
+                        "index": idx,
+                        "error": redact_sensitive(str(e)),
+                    },
+                )
+                results.append({
+                    "videoHash": video_hash,
+                    "proofId": proof_id,
+                    "status": "dependency_failure",
+                    "error": DEPENDENCY_UNAVAILABLE,
+                    "index": idx,
+                })
 
         return jsonify({"ok": True, "results": results})
 
@@ -1725,6 +1803,10 @@ def create_app() -> Flask:
                     status=400,
                     cli_code=MALFORMED_INPUT,
                 )
+
+        video_hash = video_hash.lower()
+        metadata_hash = metadata_hash.lower()
+        proof_id = proof_id.lower()
 
         tier = payload.get("tier")
         if tier not in ALLOWED_TIERS:
@@ -2006,6 +2088,7 @@ def create_app() -> Flask:
         evidence_digest = payload.get("evidenceDigest")
         if not is_hex_32(evidence_digest):
             return jsonify({"error": "evidenceDigest must be a 32-byte hex string"}), 400
+        evidence_digest = evidence_digest.lower()
         
         from time_attestation import create_time_attestation, encode_time_attestation, check_backdating_risk
         
@@ -2108,6 +2191,7 @@ def create_app() -> Flask:
         evidence_digest = payload.get("evidenceDigest")
         if not is_hex_32(evidence_digest):
             return jsonify({"error": "evidenceDigest must be a 32-byte hex string"}), 400
+        evidence_digest = evidence_digest.lower()
         
         from time_attestation import (
             decode_time_attestation,
@@ -2132,6 +2216,7 @@ def create_app() -> Flask:
     def proof_history(proof_id: str):
         if not is_hex_32(proof_id):
             return jsonify({"error": "proof_id must be a 32-byte hex string"}), 400
+        proof_id = proof_id.lower()
 
         limit = request.args.get("limit", "50")
         offset = request.args.get("offset", "0")
@@ -2160,6 +2245,7 @@ def create_app() -> Flask:
 
         if not is_hex_32(proof_id):
             return jsonify({"error": "proofId must be a 32-byte hex string"}), 400
+        proof_id = proof_id.lower()
         if not isinstance(action, str) or not action:
             return jsonify({"error": "action is required"}), 400
         if reason_code is None or not isinstance(reason_code, int):
@@ -2205,6 +2291,7 @@ def create_app() -> Flask:
                 message="videoHash must be a 32-byte hex string",
                 status=400,
             )
+        video_hash = video_hash.lower()
         credential_secret = payload.get("credentialSecret")
         nullifier_secret = payload.get("nullifierSecret")
         if not is_field_decimal(credential_secret):
@@ -2221,11 +2308,18 @@ def create_app() -> Flask:
             )
 
         verifier_scope = payload.get("verifierScope", "0")
-        if not is_field_decimal(verifier_scope):
+        if verifier_scope != "0" and not is_field_decimal(verifier_scope):
             return jsonify({"error": "verifierScope must be a decimal field string"}), 400
         epoch = payload.get("epoch", 0)
-        if not isinstance(epoch, int) or epoch < 0:
+        if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
             return jsonify({"error": "epoch must be a non-negative integer"}), 400
+
+        if generate_silent_witness is None:
+            return error_response(
+                code=INTERNAL_ERROR,
+                message="Noir proof generator is unavailable",
+                status=500,
+            )
 
         try:
             proof = generate_silent_witness(
@@ -2234,6 +2328,12 @@ def create_app() -> Flask:
                 nullifier_secret,
                 verifier_scope,
                 epoch,
+            )
+        except ValueError:
+            return error_response(
+                code=VALIDATION_ERROR,
+                message="invalid Noir prover inputs",
+                status=400,
             )
         except RuntimeError as exc:
             app.logger.error("Noir proof generation failed: %s", exc, exc_info=True)
@@ -2294,7 +2394,9 @@ def create_app() -> Flask:
         if result.get("metadata_hash"):
             response.headers["X-Harpocrates-Metadata-Hash"] = result["metadata_hash"]
         if result.get("db_event"):
-            response.headers["X-Harpocrates-Db-Event"] = str(result["db_event"])
+            _db_event_header = _format_db_event_header(result["db_event"])
+            if _db_event_header:
+                response.headers["X-Harpocrates-Db-Event"] = _db_event_header
             
         return response
 
@@ -2356,9 +2458,12 @@ def create_app() -> Flask:
                 "error": f"videoHashes exceeds maximum aggregation size ({MAX_AGGREGATION_SIZE})"
             }), 400
 
+        normalized_video_hashes = []
         for i, video_hash in enumerate(video_hashes):
             if not is_hex_32(video_hash):
                 return jsonify({"error": f"videoHashes[{i}] must be a 32-byte hex string"}), 400
+            normalized_video_hashes.append(video_hash.lower())
+        video_hashes = normalized_video_hashes
 
         credential_secret = payload.get("credentialSecret")
         nullifier_secret = payload.get("nullifierSecret")
@@ -2382,7 +2487,12 @@ def create_app() -> Flask:
                 nullifier_secret,
             )
         except (ValueError, RuntimeError) as exc:
-            return jsonify({"error": str(exc)}), 500
+            app.logger.error("Noir aggregate proof generation failed: %s", exc, exc_info=True)
+            return error_response(
+                code=INTERNAL_ERROR,
+                message="Noir aggregate proof generation failed",
+                status=500,
+            )
 
         return jsonify({"ok": True, "proof": proof})
 
@@ -2409,6 +2519,7 @@ def create_app() -> Flask:
     def get_schema(schema_hash: str):
         if not is_hex_32(schema_hash):
             return jsonify({"error": "schemaHash must be a 32-byte hex string"}), 400
+        schema_hash = schema_hash.lower()
         schema = resolve_schema(schema_hash)
         if schema is None:
             return jsonify({"error": "schema not found"}), 404
@@ -2502,6 +2613,7 @@ def create_app() -> Flask:
                 status=400,
                 cli_code=MALFORMED_INPUT,
             )
+        evidence_digest = evidence_digest.lower()
 
         device_key = payload.get("device_key")
         if device_key is None:
@@ -2514,6 +2626,8 @@ def create_app() -> Flask:
                 status=400,
                 cli_code=MALFORMED_INPUT,
             )
+        if device_key is not None:
+            device_key = device_key.lower()
 
         try:
             decoded = decode_attestation(attestation_raw)
@@ -2910,16 +3024,6 @@ def current_trace_fields() -> dict:
     )
 
 
-def is_hex_32(value: object) -> bool:
-    if not isinstance(value, str) or len(value) != 64:
-        return False
-    try:
-        int(value, 16)
-    except ValueError:
-        return False
-    return True
-
-
 # Fields of an internal job record that GET /api/jobs/<id> never returns:
 # ``payload`` carries request inputs (filenames, metadata, proof secrets) and
 # underscore-prefixed keys are internal bookkeeping (trace links, throttle state).
@@ -3076,6 +3180,37 @@ def redact_metadata(value: object) -> dict | None:
     if not isinstance(value, dict):
         return None
     return redact_sensitive(value)
+
+
+def _format_db_event_header(db_event: object) -> str | None:
+    """Return a stable string for the ``X-Harpocrates-Db-Event`` response header.
+
+    The header carries only the numeric event id so that CORS-exposed clients
+    receive a machine-readable identifier rather than a Python dict repr.
+
+    Accepted forms:
+
+    * ``dict`` with an ``"id"`` key (the shape returned by
+      :func:`db.insert_proof_event` and stored in job results by workers) —
+      the ``id`` value is converted to a decimal string.
+    * ``int`` or any type whose ``str()`` representation is already a plain
+      integer string (legacy job result stores that wrote the id directly).
+
+    Returns ``None`` when the value is ``None``, falsy, or carries no
+    extractable id, so callers can guard with ``if _format_db_event_header(x)``.
+    """
+    if db_event is None:
+        return None
+    if isinstance(db_event, dict):
+        event_id = db_event.get("id")
+        if event_id is None:
+            return None
+        return str(int(event_id))
+    # int, or a legacy scalar already written as the id directly
+    try:
+        return str(int(db_event))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def video_tooling_ready() -> bool:

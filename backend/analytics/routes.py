@@ -108,6 +108,7 @@ def _safe_limits_summary(config: Any) -> Dict[str, Any]:
         "max_export_bytes",
         "max_import_bytes",
         "max_pending_nonces",
+        "max_nonces_per_session",
         "max_session_id_bytes",
         "max_concurrent_events",
     ]

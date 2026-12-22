@@ -199,5 +199,49 @@ class AggregateIdempotencyTest(unittest.TestCase):
         self.assertEqual(store, {})
 
 
+class AggregateErrorEnvelopeTest(unittest.TestCase):
+    def test_runtime_error_returns_standard_envelope_without_prover_text(self):
+        secret_detail = "barretenberg stderr: secret_key=0xdeadbeef /tmp/prover-123"
+        with _client() as (app_module, client):
+            with patch.object(
+                app_module,
+                "generate_aggregated_proof",
+                side_effect=RuntimeError(secret_detail),
+            ):
+                resp = _post(client)
+        self.assertEqual(resp.status_code, 500)
+        body = resp.get_json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "INTERNAL_ERROR")
+        self.assertEqual(body["error"]["message"], "Noir aggregate proof generation failed")
+        self.assertIn("request_id", body["error"])
+        self.assertNotIn(secret_detail, json.dumps(body))
+        self.assertNotIn("secret_key", json.dumps(body))
+        self.assertNotIn("barretenberg", json.dumps(body))
+
+    def test_value_error_returns_standard_envelope_without_prover_text(self):
+        secret_detail = "invalid witness value: 12345678901234567890"
+        with _client() as (app_module, client):
+            with patch.object(
+                app_module,
+                "generate_aggregated_proof",
+                side_effect=ValueError(secret_detail),
+            ):
+                resp = _post(client)
+        self.assertEqual(resp.status_code, 500)
+        body = resp.get_json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["error"]["code"], "INTERNAL_ERROR")
+        self.assertEqual(body["error"]["message"], "Noir aggregate proof generation failed")
+        self.assertIn("request_id", body["error"])
+        self.assertNotIn(secret_detail, json.dumps(body))
+
+    def test_input_validation_errors_remain_specific(self):
+        with _client() as (_, client):
+            resp = _post(client, {"videoHashes": [], "credentialSecret": "1", "nullifierSecret": "2"})
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.get_json()["error"], "videoHashes must be a non-empty array")
+
+
 if __name__ == "__main__":
     unittest.main()

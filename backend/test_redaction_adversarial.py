@@ -30,10 +30,13 @@ from analytics.redaction import (
     versioned_domain_tag,
 )
 from logging_utils import (
+    DIAGNOSTIC_MAX_BYTES,
     REDACTED_VALUE,
     SENSITIVE_KEYS,
     log_structured,
     redact_sensitive,
+    sanitize_diagnostic_text,
+    sanitize_exception,
 )
 
 # ---------------------------------------------------------------------------
@@ -106,6 +109,50 @@ class TestLoggingUtilsRedactSensitive(unittest.TestCase):
     def test_WITNESS_uppercase_redacted(self):
         self._assert_redacted("WITNESS", "value")
 
+    # --- compound keys containing a sensitive stem ---
+    def test_compound_sensitive_keys_redacted(self):
+        for key in (
+            "access_token", "refresh_token", "accessToken", "X-Metrics-Token",
+            "token_digest", "api_key", "apiKey", "X-API-Key", "api_key_previous",
+            "client_secret", "secret_value", "db_password", "passwordHash",
+            "db_passwd", "signingKeys", "keyframe_token",
+        ):
+            with self.subTest(key=key):
+                self._assert_redacted(key, _SECRET_PASSWORD)
+
+    def test_nested_compound_keys_redacted(self):
+        data = {"headers": [{"X-Metrics-Token": _JWT_TOKEN, "Accept": "application/json"}]}
+        result = redact_sensitive(data)
+        self.assertEqual(result["headers"][0]["X-Metrics-Token"], REDACTED_VALUE)
+        self.assertEqual(result["headers"][0]["Accept"], "application/json")
+        self.assertNotIn(_JWT_TOKEN, json.dumps(result))
+
+    def test_structured_compound_value_redacted_whole(self):
+        result = redact_sensitive({"api_keys": [_SECRET_PASSWORD], "tokens": {"a": _JWT_TOKEN}})
+        self.assertEqual(result, {"api_keys": REDACTED_VALUE, "tokens": REDACTED_VALUE})
+
+    def test_trace_and_correlation_identifiers_preserved(self):
+        for key in (
+            "request_id", "requestId", "X-Request-ID", "trace_id", "span_id",
+            "parent_span_id", "correlation_id", "X-Correlation-ID",
+            "correlation_id_tag", "request_id_tag", "trace_flags", "traceparent",
+        ):
+            with self.subTest(key=key):
+                self._assert_safe(key, "4bf92f3577b34da6a3ce929d0e0e4736")
+
+    def test_words_that_only_contain_a_stem_preserved(self):
+        for key in ("keyframes", "keyframeInterval", "keyboard_layout", "keywords"):
+            with self.subTest(key=key):
+                self._assert_safe(key, "safe-value")
+
+    def test_presence_flags_preserved(self):
+        for flag in (True, False, None):
+            with self.subTest(flag=flag):
+                self._assert_safe("register_api_key", flag)
+
+    def test_exact_sensitive_keys_redacted_even_as_flags(self):
+        self.assertEqual(redact_sensitive({"token": True}), {"token": REDACTED_VALUE})
+
     # --- safe keys are preserved ---
     def test_protocol_safe(self):
         self._assert_safe("protocol", "harpocrates")
@@ -166,6 +213,22 @@ class TestLoggingUtilsRedactSensitive(unittest.TestCase):
         logged = log_capture.getvalue()
         self.assertNotIn(_JWT_TOKEN, logged)
         self.assertIn("silent", logged)
+
+    def test_log_structured_omits_compound_credentials(self):
+        log_capture = io.StringIO()
+        handler = logging.StreamHandler(log_capture)
+        logger = logging.getLogger("_adv_logging_utils_3_")
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+
+        log_structured(
+            logger, logging.INFO,
+            {"access_token": _JWT_TOKEN, "api_key": _SECRET_PASSWORD, "request_id": "req-1"},
+        )
+        logged = json.loads(log_capture.getvalue())
+        self.assertEqual(logged, {
+            "access_token": REDACTED_VALUE, "api_key": REDACTED_VALUE, "request_id": "req-1",
+        })
 
     def test_log_structured_omits_nested_witness(self):
         log_capture = io.StringIO()
@@ -653,6 +716,79 @@ class TestHelperUtilities(unittest.TestCase):
     def test_versioned_domain_tag_accepts_non_string(self):
         tag = versioned_domain_tag({"key": "val"})
         self.assertTrue(tag.startswith("v1:"))
+
+
+# ---------------------------------------------------------------------------
+# 11. logging_utils.sanitize_diagnostic_text – compound secret redaction
+# ---------------------------------------------------------------------------
+
+class TestLoggingUtilsSanitizeDiagnosticText(unittest.TestCase):
+    """Tests for diagnostic text sanitization of compound secret assignments."""
+
+    def test_compound_snake_case_secrets_redacted(self):
+        text = (
+            f"credential_secret={_SECRET_PASSWORD} "
+            f"nullifier_secret: {_JWT_TOKEN} "
+            f"user_password=pw123 "
+            f"auth_token: tok456 "
+            f"service_api_key=key789 "
+            f"signing_private_key=priv000 "
+            f"proof_witness=wit111"
+        )
+        sanitized = sanitize_diagnostic_text(text)
+        for leaked in (_SECRET_PASSWORD, _JWT_TOKEN, "pw123", "tok456", "key789", "priv000", "wit111"):
+            self.assertNotIn(leaked, sanitized)
+        self.assertIn(f"credential_secret={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"nullifier_secret: {REDACTED_VALUE}", sanitized)
+        self.assertIn(f"user_password={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"auth_token: {REDACTED_VALUE}", sanitized)
+        self.assertIn(f"service_api_key={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"signing_private_key={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"proof_witness={REDACTED_VALUE}", sanitized)
+
+    def test_compound_kebab_case_secrets_redacted(self):
+        text = (
+            f"credential-secret={_SECRET_PASSWORD} "
+            f"nullifier-secret: {_JWT_TOKEN} "
+            f"service-api-key=key789"
+        )
+        sanitized = sanitize_diagnostic_text(text)
+        self.assertNotIn(_SECRET_PASSWORD, sanitized)
+        self.assertNotIn(_JWT_TOKEN, sanitized)
+        self.assertNotIn("key789", sanitized)
+        self.assertIn(f"credential-secret={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"nullifier-secret: {REDACTED_VALUE}", sanitized)
+        self.assertIn(f"service-api-key={REDACTED_VALUE}", sanitized)
+
+    def test_simple_keys_and_bearer_remain_redacted(self):
+        text = f"secret={_SECRET_PASSWORD} token: tok123 Bearer {_JWT_TOKEN}"
+        sanitized = sanitize_diagnostic_text(text)
+        self.assertNotIn(_SECRET_PASSWORD, sanitized)
+        self.assertNotIn("tok123", sanitized)
+        self.assertNotIn(_JWT_TOKEN, sanitized)
+        self.assertIn(f"secret={REDACTED_VALUE}", sanitized)
+        self.assertIn(f"token: {REDACTED_VALUE}", sanitized)
+        self.assertIn(f"Bearer {REDACTED_VALUE}", sanitized)
+
+    def test_non_secret_assignments_and_plain_text_preserved(self):
+        text = "request_id=req-123 trace_id: tr-456 credential_secret rotated without assignment"
+        sanitized = sanitize_diagnostic_text(text)
+        self.assertEqual(sanitized, text)
+
+    def test_preserves_path_redaction_and_byte_cap(self):
+        text = f"credential_secret={_SECRET_PASSWORD} path=/var/secrets/app.key " + ("x" * DIAGNOSTIC_MAX_BYTES)
+        sanitized = sanitize_diagnostic_text(text, max_bytes=256)
+        self.assertNotIn(_SECRET_PASSWORD, sanitized)
+        self.assertNotIn("/var/secrets/app.key", sanitized)
+        self.assertIn("[path]", sanitized)
+        self.assertTrue(sanitized.endswith("...[truncated]"))
+        self.assertLessEqual(len(sanitized.encode("utf-8")), 256)
+
+    def test_sanitize_exception_redacts_compound_secret(self):
+        exc = RuntimeError(f"failed with credential_secret={_SECRET_PASSWORD}")
+        sanitized = sanitize_exception(exc)
+        self.assertNotIn(_SECRET_PASSWORD, sanitized["message"])
+        self.assertIn(f"credential_secret={REDACTED_VALUE}", sanitized["message"])
 
 
 if __name__ == "__main__":

@@ -490,6 +490,14 @@ MIGRATIONS: list[Migration] = [
             ON registration_conflicts (expires_at);
         """,
     ),
+    Migration(
+        id=16,
+        name="add lease_token to webhook_deliveries",
+        sql="""
+        ALTER TABLE webhook_deliveries
+            ADD COLUMN IF NOT EXISTS lease_token TEXT;
+        """,
+    ),
 ]
 
 
@@ -621,6 +629,7 @@ EXPECTED_TABLES: dict[str, list[dict[str, str]]] = {
         {"column": "retry_count", "type": "integer"},
         {"column": "next_retry_at", "type": "timestamp with time zone"},
         {"column": "lease_expires_at", "type": "timestamp with time zone"},
+        {"column": "lease_token", "type": "text"},
         {"column": "last_response_code", "type": "integer"},
         {"column": "created_at", "type": "timestamp with time zone"},
         {"column": "updated_at", "type": "timestamp with time zone"},

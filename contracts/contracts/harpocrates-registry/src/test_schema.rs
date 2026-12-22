@@ -60,7 +60,7 @@ fn test_add_schema() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #4)")]
+#[should_panic(expected = "Error(Contract, #117)")]
 fn test_add_schema_duplicate_rejected() {
     let (env, client, admin) = setup_env();
     let schema_hash = bytes32(&env, 0x01);
@@ -70,17 +70,42 @@ fn test_add_schema_duplicate_rejected() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #10)")]
+#[should_panic(expected = "Error(Contract, #118)")]
+fn test_add_schema_zero_version_rejected() {
+    let (env, client, admin) = setup_env();
+    client.add_schema(&admin, &bytes32(&env, 0x01), &bytes32(&env, 0x02), &0, &3);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #118)")]
 fn test_add_schema_zero_attributes_rejected() {
     let (env, client, admin) = setup_env();
     client.add_schema(&admin, &bytes32(&env, 0x01), &bytes32(&env, 0x02), &1, &0);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #10)")]
+#[should_panic(expected = "Error(Contract, #118)")]
 fn test_add_schema_too_many_attributes_rejected() {
     let (env, client, admin) = setup_env();
     client.add_schema(&admin, &bytes32(&env, 0x01), &bytes32(&env, 0x02), &1, &17);
+}
+
+#[test]
+fn test_add_schema_boundary_attribute_counts() {
+    let (env, client, admin) = setup_env();
+    let ns = bytes32(&env, 0x02);
+
+    let min_hash = bytes32(&env, 0x10);
+    client.add_schema(&admin, &min_hash, &ns, &1, &1);
+    let min_schema = client.get_schema(&min_hash).unwrap();
+    assert_eq!(min_schema.version, 1);
+    assert_eq!(min_schema.attribute_count, 1);
+
+    let max_hash = bytes32(&env, 0x11);
+    client.add_schema(&admin, &max_hash, &ns, &1, &16);
+    let max_schema = client.get_schema(&max_hash).unwrap();
+    assert_eq!(max_schema.version, 1);
+    assert_eq!(max_schema.attribute_count, 16);
 }
 
 #[test]

@@ -945,6 +945,10 @@ class ResumableUploadSessionStore:
     def session_ttl_seconds(self) -> float:
         return self._session_ttl
 
+    @property
+    def max_chunks(self) -> int:
+        return self._max_chunks
+
     def _track(self, handle: UploadCancellation) -> UploadCancellation:
         if handle.on_cleanup is None:
             handle.on_cleanup = lambda: self._cancellations.remove(handle.id, handle)

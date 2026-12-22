@@ -373,7 +373,13 @@ def test_normalization_policy_change_is_reported():
     assert any("normalization policy changed" in finding for finding in findings)
 
 
-def test_findings_are_deterministically_ordered():
+def test_manifest_findings_are_deterministically_ordered():
+    """Ensure compare_manifests produces identical output on repeated calls.
+
+    This guardrail exists because Python dict/set iteration order was
+    historically non-deterministic across runs; if compare_manifests
+    ever became sensitive to such ordering, the two calls could differ.
+    """
     before = _manifest(
         [_artifact("b.json", "1" * 64), _artifact("a.json", "2" * 64)],
         provenance={"z.nr": "1" * 64, "a.nr": "2" * 64},

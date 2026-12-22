@@ -14,6 +14,10 @@ doctest = false
 # enabled for production artifacts.
 wasm-size-budget = []
 
+# Exposes the selective-disclosure parser to the host-side fuzz crate only.
+# Must not be enabled for production artifacts.
+fuzzing = []
+
 [dependencies]
 soroban-sdk = { workspace = true }
 

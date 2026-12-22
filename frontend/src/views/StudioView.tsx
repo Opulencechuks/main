@@ -5,10 +5,12 @@ import { EVIDENCE_REPLACED_MESSAGE, TIERS } from '../hooks/useEvidence'
 import type { UseVerificationReturn } from '../hooks/useVerification'
 import { ChainProofPanel } from '../components/ChainProofPanel'
 import { EventList } from '../components/EventList'
+import { PauseBanner } from '../components/PauseBanner'
 import { ShareVerificationLink } from '../components/ShareVerificationLink'
 import { VerifierSetStatusPanel } from '../components/VerifierSetStatusPanel'
 import { shortHash } from '../utils'
 import { useA11yStage, useStageFocus } from '../hooks/useA11y'
+import { useRegistrationPause } from '../hooks/useRegistrationPause'
 import ProvenanceCard from '../provenance/ProvenanceCard'
 import type { ProvenanceRecord } from '../provenance/provenanceModel'
 import { RedactionPreview } from '../components/RedactionPreview'
@@ -190,6 +192,7 @@ export function StudioView({ wallet, evidence, verification, provenanceRecord }:
     ? null
     : (verificationClearedNotice ?? evidenceChangeNotice ?? null)
 
+  const { pause: registrationPause, refresh: refreshRegistrationPause } = useRegistrationPause()
   const { statusLabel, isBusy } = useA11yStage(stage)
   const isProving = stage === 'proving'
   const revocationProofId =
@@ -484,6 +487,12 @@ export function StudioView({ wallet, evidence, verification, provenanceRecord }:
           session={interruptedSession}
           onResume={() => void resumeEvidence()}
           onDiscard={discardEvidence}
+        />
+
+        <PauseBanner
+          paused={registrationPause.paused}
+          expiresAt={registrationPause.expiresAt}
+          onRefresh={refreshRegistrationPause}
         />
 
         {/* Dropzone — keyboard: Tab focuses the label, Enter/Space opens the file picker */}

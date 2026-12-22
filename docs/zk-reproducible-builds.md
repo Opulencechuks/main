@@ -199,6 +199,10 @@ python zk/tools/build_circuits.py build silent_witness --prove
 
 # Generate a proof with custom inputs
 python zk/tools/build_circuits.py generate silent_witness <hash> <cred_secret> <null_secret>
+# Bind the proof to a verifier scope and epoch (both default to 0). The helper
+# recomputes the scoped nullifier and domain tag, and the circuit version comes
+# from zk/tools/circuit_input_version.py, so every public input is written.
+python zk/tools/build_circuits.py generate silent_witness <hash> <cred_secret> <null_secret> --verifier-scope <scope> --epoch <epoch>
 
 # Export hex artifacts or prepare for Soroban
 python zk/tools/build_circuits.py export silent_witness

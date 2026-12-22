@@ -82,6 +82,61 @@ fn setup_env() -> (Env, HarpocratesRegistryClient<'static>, Address) {
 }
 
 #[test]
+fn test_parse_selective_disclosure_inputs_accepts_valid_layout() {
+    let env = Env::default();
+
+    let schema_hash = bytes32(&env, 0x01);
+    let namespace = bytes32(&env, 0x02);
+    let credential_root = bytes32(&env, 0x03);
+    let nullifier = bytes32(&env, 0x04);
+    let evidence_digest = bytes32(&env, 0x05);
+
+    let inputs = make_selective_disclosure_inputs(
+        &env,
+        &schema_hash,
+        &namespace,
+        7,
+        &credential_root,
+        &nullifier,
+        &evidence_digest,
+        9,
+    );
+
+    let parsed = parse_selective_disclosure_inputs(&env, &inputs);
+
+    assert_eq!(parsed.schema_hash, schema_hash);
+    assert_eq!(parsed.issuer_namespace, namespace);
+    assert_eq!(parsed.schema_version, 7);
+    assert_eq!(parsed.credential_root, credential_root);
+    assert_eq!(parsed.nullifier, nullifier);
+    assert_eq!(parsed.evidence_digest, evidence_digest);
+    assert_eq!(parsed.circuit_version, 9);
+}
+
+#[test]
+fn test_parse_selective_disclosure_inputs_rejects_invalid_lengths() {
+    let env = Env::default();
+
+    let data = [0u8; 704];
+    for length in [0usize, 1, 351, 353, 704] {
+        let inputs = Bytes::from_slice(&env, &data[..length]);
+        // The production parser rejects a bad length with a typed contract
+        // error (a panic in host-less tests), never by reading out of bounds.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            parse_selective_disclosure_inputs(&env, &inputs);
+        }));
+        assert!(
+            result.is_err(),
+            "parser should reject input length {length}"
+        );
+        assert!(
+            !fuzz_parse_selective_disclosure_inputs(&env, &inputs),
+            "fuzz wrapper should reject input length {length}"
+        );
+    }
+}
+
+#[test]
 fn test_verify_selective_disclosure_valid() {
     let (env, client, admin) = setup_env();
 

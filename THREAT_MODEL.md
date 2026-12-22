@@ -365,7 +365,7 @@ network traffic analysis.
 | Nullifier is a Pedersen hash of `(credential_secret, nullifier_secret, video_hash_hi, video_hash_lo)` — does not reveal the secret | `silent_witness/src/main.nr` |
 | `credential_root` is a Pedersen hash of `credential_secret` alone — different roots are unlinkable without the secret | `silent_witness/src/main.nr` |
 | No `source` address stored for Tier 1 registrations | `lib.rs` → `register_anonymous_verified` (source: None) |
-| Sensitive keys (`credentialSecret`, `nullifierSecret`, `proof`, `publicInputs`, `authorization`) are redacted from backend logs | `logging_utils.py` → `SENSITIVE_KEYS` |
+| Sensitive keys (`credentialSecret`, `nullifierSecret`, `proof`, `publicInputs`, `authorization`) and compound names containing a credential stem (`token`, `secret`, `key`, `password`, such as `access_token` or `api_key`) are redacted from backend logs and stored metadata | `logging_utils.py` → `SENSITIVE_KEYS`, `SENSITIVE_STEMS` |
 | `/api/noir/silent-witness` disabled in production (`NOIR_WORKER_ENABLED=false`) | `config.py` → `noir_worker_enabled` |
 | Signed verification receipts are anchored as `sha256(canonical_json(receipt))` only — the receipt JSON, its signature, and its contents are never stored on-chain | `lib.rs` → `commit_receipt_digest` |
 
@@ -687,7 +687,7 @@ must be reconciled against on-chain data for any security-sensitive decision.
 | BN254 field bounds check on `credentialSecret` / `nullifierSecret` | T6 | `app.py` → `is_field_decimal` |
 | Parameterized SQL (psycopg) for all DB writes | T6, T10 | `db.py` → `insert_proof_event` |
 | Applied migration checksum verification at startup (fail-closed, id/digest-only reporting) | T10 | `migration.py` → `run_migrations`, `verify_migration_checksums` |
-| Sensitive key redaction in structured logs | T5 | `logging_utils.py` → `SENSITIVE_KEYS` |
+| Sensitive key redaction in structured logs | T5 | `logging_utils.py` → `SENSITIVE_KEYS`, `SENSITIVE_STEMS` |
 | Noir worker disabled in production (`NOIR_WORKER_ENABLED=false`) | T4, T5 | `config.py` → `noir_worker_enabled` |
 | Metrics endpoint token-gated | T6 | `app.py` → `metrics` |
 | Request IDs for tracing | T6 | `app.py` → `start_request_context` |

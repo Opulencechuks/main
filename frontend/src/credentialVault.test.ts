@@ -768,6 +768,31 @@ describe('CredentialVault', () => {
     expect(() => validateVaultEnvelope({ ...v2, cipher: 'AES-CBC' })).toThrow('Unsupported vault parameter: cipher "AES-CBC"')
   })
 
+    it('should apply version, override, size and encoding checks in fail-closed order', () => {
+    const salt = 'aa'.repeat(16)
+    const iv = 'bb'.repeat(12)
+    const oversizedCt = 'cc'.repeat(MAX_VAULT_CIPHERTEXT_BYTES + 1)
+
+    expect(() =>
+      validateVaultEnvelope({ v: 99, kdf: 'argon2id-v1', salt, iv, ct: oversizedCt }),
+    ).toThrow('Unsupported vault version: 99')
+
+    expect(() =>
+      validateVaultEnvelope({ v: 2, kdf: 'argon2id-v1', salt, iv, ct: oversizedCt }),
+    ).toThrow('Unsupported vault parameter: kdf "argon2id-v1"')
+
+    expect(() => validateVaultEnvelope({ v: 1, salt: 'zz', iv, ct: oversizedCt })).toThrow(
+      VaultEnvelopeSizeError,
+    )
+    expect(() => validateVaultEnvelope({ v: 1, salt: 'zz', iv, ct: oversizedCt })).toThrow(
+      `Vault ciphertext exceeds maximum size of ${MAX_VAULT_CIPHERTEXT_BYTES} bytes (got ${MAX_VAULT_CIPHERTEXT_BYTES + 1} bytes)`,
+    )
+
+    expect(() =>
+      validateVaultEnvelope({ v: 1, salt: 'zz', iv, ct: 'cc'.repeat(32) }),
+    ).toThrow('Unsupported vault parameter: salt must be a non-empty hex string')
+  })
+
   it('should lock when another tab broadcasts a vault lock and broadcast its own lock', async () => {
     const vault = new CredentialVault()
     await vault.setup('broadcast-pass', { credentialSeed: 'c-seed', nullifierSeed: 'n-seed' })
